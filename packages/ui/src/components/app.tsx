@@ -4,18 +4,20 @@ import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { type AppState, type Grid, type Post, ApiError, api, href, routePath } from "../lib/api";
 import { cn } from "../lib/cn";
 import { type SetupState, SignIn } from "./auth";
+import { Connect } from "./connect";
 import { Editor } from "./editor";
 import { Guide } from "./guide";
 import { Settings } from "./settings";
 import { Notice, btnPrimary } from "./ui";
 import { Calendar, GridView, Queue } from "./views";
 
-type Route = { view: "queue" | "calendar" | "grid" | "guide" } | { view: "settings"; pairCode?: string } | { view: "post"; id: string };
+type Route = { view: "queue" | "calendar" | "grid" | "guide" } | { view: "settings"; pairCode?: string } | { view: "post"; id: string } | { view: "connect"; code: string };
 
 function parse(hash: string): Route {
   const [, a, b] = routePath(hash).split("/");
   if (a === "post" && b) return { view: "post", id: b };
   // A paired helper prints #/pair/<code>: open Settings → AI with the code filled in.
+  if (a === "connect" && b) return { view: "connect", code: decodeURIComponent(b) };
   if (a === "pair" && b) return { view: "settings", pairCode: decodeURIComponent(b) };
   if (a === "calendar" || a === "grid" || a === "settings" || a === "guide") return { view: a };
   return { view: "queue" };
@@ -131,6 +133,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
       {route.view === "grid" && <GridView posts={posts} grid={grid} onOpen={open} onSynced={refresh} />}
       {route.view === "settings" && <Settings state={state} onChanged={refresh} pairCode={route.pairCode} />}
       {route.view === "guide" && <Guide />}
+      {route.view === "connect" && <Connect code={route.code} />}
       {route.view === "post" && (
         <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={posts} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />
       )}

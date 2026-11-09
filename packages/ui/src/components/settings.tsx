@@ -28,8 +28,6 @@ export function Settings({ state, onChanged, pairCode }: { state: AppState | nul
   const [token, setToken] = useState("");
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [tokens, setTokens] = useState<Token[]>([]);
-  const [newToken, setNewToken] = useState<{ name: string; read: boolean; drafts: boolean; suggest: boolean; approve: boolean }>({ name: "", read: true, drafts: false, suggest: false, approve: false });
-  const [shown, setShown] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "info" | "error"; text: string } | null>(null);
 
@@ -70,7 +68,7 @@ export function Settings({ state, onChanged, pairCode }: { state: AppState | nul
     return (
       <div className="mx-auto max-w-2xl space-y-4">
         <Notice>
-          This app reaches tidepost through an API token. Instagram, passkeys and API tokens are managed on your tidepost itself, signed in with a passkey.
+          This app is connected to your tidepost. Instagram, passkeys and connected apps are managed on your tidepost itself, signed in with a passkey.
           {ig && <> Instagram: connected as @{ig.username}, token valid for {ig.daysLeft} more days.</>}
         </Notice>
         <About />
@@ -185,58 +183,28 @@ export function Settings({ state, onChanged, pairCode }: { state: AppState | nul
       <AiSettings pairCode={pairCode} />
 
       <Card>
-        <h2 className="mb-1 font-medium text-zinc-100">API tokens</h2>
+        <h2 className="mb-1 font-medium text-zinc-100">Connected apps</h2>
         <p className="mb-3 text-sm text-zinc-400">
-          For scripts and helpers you run yourself. <b>read</b> lists posts; <b>drafts</b> creates drafts, adds photos and attaches caption suggestions; <b>suggest</b> answers the Suggest button (paired helpers get it). <b>approve</b> is for a private app you host yourself (for example a dashboard that embeds this editor): it can edit, approve and publish posts, so treat it like your passkey. No token can change Instagram settings, passkeys or tokens.
+          Apps and helpers connected to this tidepost. An app asks to connect and shows a code; you check the code and click Allow. Nobody copies a key. Revoke one and it loses access at once.
         </p>
-        <ul className="mb-3 space-y-1 text-sm">
-          {tokens.map((t) => (
-            <li key={t.id} className="flex items-center gap-2 text-zinc-300">
-              <span className="flex-1">
-                {t.name} <span className="text-xs text-zinc-500">({t.scopes}) used {t.last_used_at ? relative(t.last_used_at) : "never"}</span>
-              </span>
-              <button className="text-xs text-zinc-500 hover:text-rose-300" onClick={() => run(async () => void (await api(`/api/tokens/${t.id}`, { method: "DELETE" })))}>
-                revoke
-              </button>
-            </li>
-          ))}
-        </ul>
-        <div className="flex flex-wrap items-center gap-2">
-          <input className={`${input} max-w-xs`} placeholder="Name, e.g. phone shortcut" value={newToken.name} onChange={(e) => setNewToken({ ...newToken, name: e.target.value })} />
-          <label className="flex items-center gap-1 text-sm text-zinc-300">
-            <input type="checkbox" checked={newToken.read} onChange={(e) => setNewToken({ ...newToken, read: e.target.checked })} /> read
-          </label>
-          <label className="flex items-center gap-1 text-sm text-zinc-300">
-            <input type="checkbox" checked={newToken.drafts} onChange={(e) => setNewToken({ ...newToken, drafts: e.target.checked })} /> drafts
-          </label>
-          <label className="flex items-center gap-1 text-sm text-zinc-300">
-            <input type="checkbox" checked={newToken.suggest} onChange={(e) => setNewToken({ ...newToken, suggest: e.target.checked })} /> suggest
-          </label>
-          <label className="flex items-center gap-1 text-sm text-amber-300" title="Can edit, approve and publish posts. Only for an app you host yourself.">
-            <input type="checkbox" checked={newToken.approve} onChange={(e) => setNewToken({ ...newToken, approve: e.target.checked })} /> approve and publish
-          </label>
-          <button
-            className={btn}
-            disabled={busy || (!newToken.read && !newToken.drafts && !newToken.suggest && !newToken.approve)}
-            onClick={() =>
-              run(async () => {
-                if (newToken.approve && !confirm("This token can edit, approve and publish posts to your Instagram. Create it?")) return;
-                const scopes = [newToken.read && "read", newToken.drafts && "drafts", newToken.suggest && "suggest", newToken.approve && "approve"].filter(Boolean);
-                const r = await api<{ token: string }>("/api/tokens", { json: { name: newToken.name || "API token", scopes } });
-                setShown(r.token);
-                setNewToken({ name: "", read: true, drafts: false, suggest: false, approve: false });
-              })
-            }
-          >
-            Create
-          </button>
-        </div>
-        {shown && (
-          <div className="mt-3">
-            <Notice>
-              Copy it now; it is not shown again: <code className="break-all text-emerald-300">{shown}</code>
-            </Notice>
-          </div>
+        {tokens.length === 0 ? (
+          <p className="text-sm text-zinc-500">None yet.</p>
+        ) : (
+          <ul className="space-y-1 text-sm">
+            {tokens.map((t) => (
+              <li key={t.id} className="flex items-center gap-2 text-zinc-300">
+                <span className="flex-1">
+                  {t.name}{" "}
+                  <span className="text-xs text-zinc-500">
+                    can {scopeWords(t.scopes)}. Used {t.last_used_at ? relative(t.last_used_at) : "never"}.
+                  </span>
+                </span>
+                <button className="text-xs text-zinc-500 hover:text-rose-300" onClick={() => run(async () => void (await api(`/api/tokens/${t.id}`, { method: "DELETE" })))}>
+                  Revoke
+                </button>
+              </li>
+            ))}
+          </ul>
         )}
       </Card>
 
@@ -270,3 +238,15 @@ function About(): ReactNode {
     </Card>
   );
 }
+
+const SCOPE_WORDS: Record<string, string> = {
+  read: "see posts",
+  drafts: "add drafts and suggestions",
+  suggest: "answer the Suggest button",
+  approve: "edit, approve and publish",
+};
+const scopeWords = (scopes: string) =>
+  scopes
+    .split(" ")
+    .map((x) => SCOPE_WORDS[x] ?? x)
+    .join(", ");

@@ -117,7 +117,9 @@ A post that is more than 6 hours late (for example after a free-plan pause) goes
 
 ## API
 
-API tokens (Settings → API tokens) let your own scripts add drafts. Scopes: `read` (list posts), `drafts` (create drafts, add photos, attach a caption suggestion) and `suggest` (answer Suggest requests, see [Paired helpers](#paired-helpers)). A fourth scope, `approve`, is off unless you tick it: it lets an app you host yourself edit, approve and publish posts (for example a private dashboard that embeds the tidepost editor). No token can change Instagram settings, passkeys or tokens.
+Scripts, helpers and other apps connect the way a TV app signs in: the app asks for access and shows a short code, you open its link, check the code and click Allow, and the app receives its own token. Nobody copies a key. Settings → Connected apps lists them, with Revoke. The protocol is the one under [Paired helpers](#paired-helpers); an app names the scopes it wants in `POST /api/pair/start` (`{"name": "My script", "scopes": ["drafts"]}`), and AI helpers that name none get `suggest`.
+
+Scopes: `read` (see posts), `drafts` (create drafts, add photos, suggest a caption), `suggest` (answer Suggest requests) and `approve` (edit, approve and publish; for an app you host yourself, such as a private dashboard that embeds the tidepost editor). No app can change Instagram settings, passkeys or connected apps.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \

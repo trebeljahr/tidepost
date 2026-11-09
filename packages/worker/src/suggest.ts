@@ -6,7 +6,7 @@
 // result lands in the post's `suggestion` field (caption) or is returned to the editor (alt text).
 // It never changes the caption or alt text itself, and it can never approve or publish.
 import { type SuggestMode, SUGGEST_SYSTEM, cleanSuggestion, isSuggestMode, parseSuggestion, sameCaption, suggestPrompt, suggestSchema } from "@starter/shared/suggest";
-import { type Principal, authenticate, requireScope, requireSession } from "./auth";
+import { type Principal, SCOPES, type Scope, authenticate, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { signedMediaUrl } from "./media";
 import { HttpError, json, newId, nowSec, randomToken, readJson, sha256 } from "./util";
@@ -22,6 +22,14 @@ const POLL_EVERY_MS = 2000;
 export const WORK_TIMEOUT_S = 300;
 
 // No 0/O, 1/I/L: the person reads this code off a terminal and types it.
+/** What the person sees on the Allow page, in plain words. */
+export const SCOPE_TEXT: Record<Scope, string> = {
+  read: "see your posts and photos",
+  drafts: "create drafts, add photos and suggest captions",
+  suggest: "answer the Suggest button with caption and alt-text ideas",
+  approve: "edit, approve and publish your posts",
+};
+
 const CODE_ALPHABET = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 function userCode(): string {
@@ -106,26 +114,36 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
 
   // --- pairing, helper side (no credentials yet) -------------------------------------------
   if (path === "/api/pair/start" && m === "POST") {
-    const body = await readJson<{ name?: string }>(req);
+    const body = await readJson<{ name?: string; scopes?: unknown }>(req);
+    // AI helpers ask for nothing and get `suggest`; other apps say what they need.
+    const asked = body.scopes === undefined ? ["suggest"] : Array.isArray(body.scopes) ? body.scopes : [];
+    const scopes = SCOPES.filter((sc) => asked.includes(sc));
+    if (!scopes.length || scopes.length !== new Set(asked).size) throw new HttpError(400, `scopes must be some of: ${SCOPES.join(", ")}.`);
     await env.DB.prepare("DELETE FROM pairings WHERE expires_at < ?").bind(now).run();
     const pending = (await env.DB.prepare("SELECT COUNT(*) AS n FROM pairings WHERE status = 'pending'").first<{ n: number }>())?.n ?? 0;
     if (pending >= MAX_PENDING_PAIRINGS) throw new HttpError(429, "Too many pairing requests are waiting. Try again in a few minutes.");
     const deviceCode = `tpd_${randomToken(24)}`;
     const code = userCode();
-    const name = String(body.name ?? "").trim().slice(0, 60) || "Helper";
-    await env.DB.prepare("INSERT INTO pairings (id, device_hash, user_code, name, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(newId(), await sha256(deviceCode), code, name, now, now + PAIR_TTL_S)
+    const name =
+      String(body.name ?? "")
+        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .trim()
+        .slice(0, 60) || "Helper";
+    await env.DB.prepare("INSERT INTO pairings (id, device_hash, user_code, name, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(newId(), await sha256(deviceCode), code, name, scopes.join(" "), now, now + PAIR_TTL_S)
       .run();
     const origin = new URL(req.url).origin;
-    return json({ deviceCode, userCode: code, verifyUrl: `${origin}/#/pair/${code}`, expiresIn: PAIR_TTL_S, interval: 3 });
+    // A suggest-only helper lands in Settings → AI; any other app on the Allow page.
+    const page = scopes.length === 1 && scopes[0] === "suggest" ? "pair" : "connect";
+    return json({ deviceCode, userCode: code, verifyUrl: `${origin}/#/${page}/${code}`, expiresIn: PAIR_TTL_S, interval: 3 });
   }
 
   if (path === "/api/pair/poll" && m === "POST") {
     const { deviceCode } = await readJson<{ deviceCode?: string }>(req);
     if (typeof deviceCode !== "string") throw new HttpError(400, "Missing deviceCode.");
-    const row = await env.DB.prepare("SELECT id, name, status, expires_at FROM pairings WHERE device_hash = ?")
+    const row = await env.DB.prepare("SELECT id, name, scopes, status, expires_at FROM pairings WHERE device_hash = ?")
       .bind(await sha256(deviceCode))
-      .first<{ id: string; name: string; status: string; expires_at: number }>();
+      .first<{ id: string; name: string; scopes: string; status: string; expires_at: number }>();
     if (!row || row.expires_at < now) throw new HttpError(410, "This pairing expired. Start the helper again.");
     if (row.status === "denied") throw new HttpError(403, "Pairing was refused.");
     if (row.status === "claimed") throw new HttpError(410, "This pairing was already used.");
@@ -136,10 +154,10 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
     const token = `tp_${randomToken(24)}`;
     const tokenId = newId();
     await env.DB.batch([
-      env.DB.prepare("INSERT INTO api_tokens (id, name, token_hash, scopes, created_at) VALUES (?, ?, ?, 'suggest', ?)").bind(tokenId, row.name, await sha256(token), now),
+      env.DB.prepare("INSERT INTO api_tokens (id, name, token_hash, scopes, created_at) VALUES (?, ?, ?, ?, ?)").bind(tokenId, row.name, await sha256(token), row.scopes, now),
       env.DB.prepare("UPDATE pairings SET token_id = ? WHERE id = ?").bind(tokenId, row.id),
     ]);
-    return json({ status: "allowed", token, scopes: ["suggest"] });
+    return json({ status: "allowed", token, scopes: row.scopes.split(" ") });
   }
 
   const ours =
@@ -150,6 +168,26 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
   // --- pairing and requests, person side ---------------------------------------------------
   // A signed-in browser, or a host app with the opt-in `approve` scope that embeds the editor.
   // Allowing a pairing mints a token, so that one needs a passkey session.
+  // The Allow page: what is asking, for what.
+  const pc = path.match(/^\/api\/pair\/([A-Za-z0-9-]{8,9})$/);
+  if (pc && m === "GET") {
+    requireSession(p);
+    const row = await env.DB.prepare("SELECT name, user_code, scopes, status FROM pairings WHERE user_code = ? AND expires_at >= ?")
+      .bind(normalizeCode(pc[1]!), now)
+      .first<{ name: string; user_code: string; scopes: string; status: string }>();
+    if (!row) throw new HttpError(404, "This request has expired or does not exist. Start the connection again in the app.");
+    const scopes = row.scopes.split(" ") as Scope[];
+    return json({ name: row.name, userCode: row.user_code, status: row.status, scopes, scopeText: scopes.map((sc) => SCOPE_TEXT[sc] ?? sc) });
+  }
+  if (path === "/api/pair/deny" && m === "POST") {
+    requireSession(p);
+    const { userCode: code } = await readJson<{ userCode?: string }>(req);
+    const row = await env.DB.prepare("UPDATE pairings SET status = 'denied' WHERE user_code = ? AND status = 'pending' AND expires_at >= ? RETURNING name")
+      .bind(normalizeCode(String(code ?? "")), now)
+      .first<{ name: string }>();
+    if (!row) throw new HttpError(404, "No app is waiting with this code.");
+    return json({ ok: true, name: row.name });
+  }
   if (path === "/api/pair/allow" && m === "POST") {
     requireSession(p);
     const { userCode: code } = await readJson<{ userCode?: string }>(req);

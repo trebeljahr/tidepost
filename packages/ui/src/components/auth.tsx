@@ -20,7 +20,7 @@ export function SignIn({ setup, onDone }: { setup: SetupState; onDone: () => voi
       await fn();
       onDone();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      setError(passkeyError(e));
     } finally {
       setBusy(false);
     }
@@ -78,4 +78,13 @@ export function SignIn({ setup, onDone }: { setup: SetupState; onDone: () => voi
       )}
     </div>
   );
+}
+
+/** Browsers answer most passkey problems with the same NotAllowedError; say what it usually means. */
+function passkeyError(e: unknown): string {
+  if (e instanceof Error && (e.name === "NotAllowedError" || /timed out or was not allowed/.test(e.message))) {
+    return "The passkey prompt was closed, timed out, or this browser can't make passkeys. Try again, or open this page in Chrome, Safari, Edge or Firefox.";
+  }
+  if (e instanceof Error && e.name === "InvalidStateError") return "This device already has a passkey for this site. Use “I already have a passkey”.";
+  return e instanceof Error ? e.message : String(e);
 }
