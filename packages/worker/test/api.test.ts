@@ -69,3 +69,14 @@ describe("http", () => {
     expect((await SELF.fetch(old)).status).toBe(404);
   });
 });
+
+describe("graph client", () => {
+  it("calls the real fetch without an Illegal invocation error", async () => {
+    const { Graph } = await import("../src/graph");
+    const err = await new Graph("token-abcdefghijklmnopqrstuvwxyz", "http://127.0.0.1:9/v27.0").me().then(
+      () => null,
+      (e: unknown) => String(e),
+    );
+    expect(err ?? "").not.toMatch(/Illegal invocation/);
+  });
+});

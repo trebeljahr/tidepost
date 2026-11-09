@@ -16,7 +16,12 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 
 export class Graph {
   calls = 0;
-  constructor(private token: string, private base: string, private fetcher: FetchLike = fetch) {}
+  // The default wraps fetch: workerd throws "Illegal invocation" when fetch is called as a method of another object.
+  constructor(
+    private token: string,
+    private base: string,
+    private fetcher: FetchLike = (input, init) => fetch(input, init),
+  ) {}
 
   async call<T = Record<string, unknown>>(method: "GET" | "POST", path: string, params: Record<string, string | undefined> = {}): Promise<T> {
     const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as Record<string, string>;
