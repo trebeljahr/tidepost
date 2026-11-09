@@ -27,6 +27,8 @@ Nothing on Cloudflare's free plan, and no card is needed. A busy month (60 posts
 
 If you hit a free limit, Cloudflare pauses that part until midnight UTC; nothing is billed. tidepost then retries on the next run.
 
+tidepost also sets its own limits, so a leaked API token or a bug cannot fill the account: 500 MB of photos and 100 unpublished posts. Past either, new photos or posts are refused with a clear message; nothing is deleted. Settings → Photo storage shows how much is used, and `GET /api/due` reports it for monitoring. Change the limits with the Worker variables `STORAGE_LIMIT_MB` and `MAX_OPEN_POSTS`. Once a day, the cron deletes photos that no post points to any more.
+
 ## Set up
 
 ### 1. Deploy

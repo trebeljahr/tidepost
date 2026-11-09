@@ -2,6 +2,7 @@ import { handleApi } from "./api";
 import { handleAuth } from "./auth";
 import type { Env } from "./env";
 import { cleanup, refreshTokenIfDue, syncGrid } from "./maintenance";
+import { sweepOrphans } from "./storage";
 import { handleCallback, handleDataDeletion, handleDeauthorize } from "./instagram-login";
 import { serveMedia } from "./media";
 import { publishDue } from "./publisher";
@@ -65,6 +66,7 @@ export default {
             await syncGrid(env, now);
             await cleanup(env, now);
             await cleanupSuggest(env, now);
+            await sweepOrphans(env, now);
           } catch (e) {
             console.error("maintenance", e);
           }

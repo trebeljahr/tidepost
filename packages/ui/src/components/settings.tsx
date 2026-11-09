@@ -2,7 +2,7 @@
 
 import { startRegistration } from "@simplewebauthn/browser";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { type AppState, api, href } from "../lib/api";
+import { type AppState, type StorageUse, api, href } from "../lib/api";
 import { fmt, relative } from "../lib/time";
 import { AiSettings } from "./suggest";
 import { Card, Notice, btn, btnDanger, btnPrimary, input } from "./ui";
@@ -23,6 +23,49 @@ interface Token {
 
 /** AGPL-3.0 §13: people using a changed version over a network must be offered its source. Forks: point this at your copy. */
 export const SOURCE_URL = "https://github.com/trebeljahr/tidepost";
+
+const mb = (n: number): string => `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+
+function Meter({ value, max }: { value: number; max: number }): ReactNode {
+  const share = max > 0 ? Math.min(1, value / max) : 0;
+  return (
+    <div className="h-2 w-full overflow-hidden rounded-full bg-zinc-800" role="meter" aria-valuemin={0} aria-valuemax={max} aria-valuenow={value}>
+      <div className={share >= 0.95 ? "h-full bg-rose-500" : share >= 0.8 ? "h-full bg-amber-400" : "h-full bg-emerald-500"} style={{ width: `${share * 100}%` }} />
+    </div>
+  );
+}
+
+function StorageCard({ use }: { use: StorageUse }): ReactNode {
+  return (
+    <Card>
+      <h2 className="mb-1 font-medium text-zinc-100">Photo storage</h2>
+      <p className="mb-3 text-sm text-zinc-400">
+        Photos stay until their post is published or deleted. Past the limit, new photos are refused; nothing is billed or deleted.
+      </p>
+      <div className="space-y-3 text-sm">
+        <div className="space-y-1">
+          <div className="flex justify-between text-zinc-300">
+            <span>Photos</span>
+            <span>
+              {mb(use.usedBytes)} of {mb(use.limitBytes)}
+            </span>
+          </div>
+          <Meter value={use.usedBytes} max={use.limitBytes} />
+        </div>
+        <div className="space-y-1">
+          <div className="flex justify-between text-zinc-300">
+            <span>Unpublished posts</span>
+            <span>
+              {use.openPosts} of {use.maxOpenPosts}
+            </span>
+          </div>
+          <Meter value={use.openPosts} max={use.maxOpenPosts} />
+        </div>
+        <p className="text-xs text-zinc-500">Change the limits with the Worker variables STORAGE_LIMIT_MB and MAX_OPEN_POSTS.</p>
+      </div>
+    </Card>
+  );
+}
 
 export function Settings({ state, onChanged, pairCode }: { state: AppState | null; onChanged: () => void; pairCode?: string }): ReactNode {
   const [token, setToken] = useState("");
@@ -147,6 +190,8 @@ export function Settings({ state, onChanged, pairCode }: { state: AppState | nul
           </p>
         )}
       </Card>
+
+      {state?.storage && <StorageCard use={state.storage} />}
 
       <Card>
         <h2 className="mb-2 font-medium text-zinc-100">Passkeys</h2>

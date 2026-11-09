@@ -156,6 +156,11 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
           </Notice>
         )}
         {ig && ig.daysLeft < 14 && <Notice tone="warn">Your Instagram token expires in {ig.daysLeft} days and could not be renewed. Paste a new one in Settings{state?.kind === "token" ? " on your tidepost itself" : ""}.</Notice>}
+        {state?.storage?.nearlyFull && (
+          <Notice tone="warn">
+            Photo storage is nearly full. See <a className="underline" href={href("/settings")}>Settings</a>; publish or delete drafts to make room.
+          </Notice>
+        )}
         {state && state.cronSeenAt > 0 && state.now - state.cronSeenAt > 600 && <Notice tone="warn">The publisher has not run for over 10 minutes. Check the Cron Trigger of this Worker in Cloudflare.</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
         {loadError && !error && <Notice tone="warn">{loadError}</Notice>}

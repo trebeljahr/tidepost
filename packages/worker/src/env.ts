@@ -10,4 +10,8 @@ export interface Env {
   /** Overridable in tests. */
   IG_OAUTH_BASE?: string;
   IG_API_BASE?: string;
+  /** Photo storage limit in MB (default 500). Uploads past it are refused. */
+  STORAGE_LIMIT_MB?: string;
+  /** Most unpublished posts at once (default 100). */
+  MAX_OPEN_POSTS?: string;
 }

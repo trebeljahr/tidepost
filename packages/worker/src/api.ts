@@ -7,6 +7,7 @@ import { authorizeUrl, loginConfigured, storeAccount } from "./instagram-login";
 import { photoResponse } from "./media";
 import { deletePhotos, resetForRetry } from "./publisher";
 import { getAccount, getSetting, setSetting } from "./settings";
+import { assertPostRoom, assertRoom, photoMeta, storageUse } from "./storage";
 import { HttpError, json, newId, nowSec, readJson } from "./util";
 
 interface PostDb {
@@ -179,6 +180,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
 
   if (path === "/api/posts" && m === "POST") {
     requireScope(principal, "drafts");
+    await assertPostRoom(env);
     const body = await readJson<{ caption?: string; aspect?: string; scheduledAt?: number | null; suggestion?: string }>(req);
     const id = newId();
     const aspect = isAspect(body.aspect) ? body.aspect : "4:5";
@@ -427,9 +429,10 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
   if (!size) throw new HttpError(415, "Only JPEG photos are accepted. The editor converts other formats for you.");
   const dhash = req.headers.get("x-dhash");
   const alt = (req.headers.get("x-alt-text") ? decodeURIComponent(req.headers.get("x-alt-text")!) : "").slice(0, MAX_ALT);
+  await assertRoom(env, buf.byteLength);
   const id = newId();
   const kvKey = `photo/${id}`;
-  await env.PHOTOS.put(kvKey, buf, { metadata: { postId } });
+  await env.PHOTOS.put(kvKey, buf, { metadata: photoMeta(postId, now) });
   await env.DB.prepare(
     "INSERT INTO items (id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, crop_offset, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   )
@@ -445,11 +448,13 @@ interface ItemRow {
   post_id: string;
   kv_key: string | null;
   original_key: string | null;
+  bytes: number;
+  original_bytes: number | null;
 }
 
 /** The item and its post, editable by this principal: tokens without `approve` only change drafts, as for new photos. */
 async function editableItem(env: Env, itemId: string, principal: Principal): Promise<ItemRow> {
-  const it = await env.DB.prepare("SELECT post_id, kv_key, original_key FROM items WHERE id = ?").bind(itemId).first<ItemRow>();
+  const it = await env.DB.prepare("SELECT post_id, kv_key, original_key, bytes, original_bytes FROM items WHERE id = ?").bind(itemId).first<ItemRow>();
   if (!it) throw new HttpError(404, "No such photo.");
   const p = await loadPost(env, it.post_id);
   assertEditable(p);
@@ -465,8 +470,9 @@ async function putOriginal(env: Env, req: Request, itemId: string, principal: Pr
   if (buf.byteLength > MAX_ORIGINAL_BYTES) throw new HttpError(413, "Originals must be 25 MB or smaller.");
   const type = imageType(buf);
   if (!type) throw new HttpError(415, "Originals must be JPEG, PNG or WebP.");
+  await assertRoom(env, buf.byteLength - (it.original_key ? (it.original_bytes ?? 0) : 0));
   const key = `original/${itemId}`;
-  await env.PHOTOS.put(key, buf, { metadata: { postId: it.post_id, type } });
+  await env.PHOTOS.put(key, buf, { metadata: photoMeta(it.post_id, nowSec(), { type }) });
   await env.DB.prepare("UPDATE items SET original_key = ?, original_type = ?, original_bytes = ?, crop_offset = COALESCE(?, crop_offset) WHERE id = ?")
     .bind(key, type, buf.byteLength, cropOffsetOf(req), itemId)
     .run();
@@ -492,7 +498,8 @@ async function replaceImage(env: Env, req: Request, itemId: string, principal: P
   const size = jpegSize(buf);
   if (!size) throw new HttpError(415, "Only JPEG photos are accepted. The editor converts other formats for you.");
   const dhash = req.headers.get("x-dhash");
-  await env.PHOTOS.put(it.kv_key, buf, { metadata: { postId: it.post_id } });
+  await assertRoom(env, buf.byteLength - it.bytes);
+  await env.PHOTOS.put(it.kv_key, buf, { metadata: photoMeta(it.post_id, now) });
   await env.DB.prepare("UPDATE items SET width = ?, height = ?, bytes = ?, dhash = ?, crop_offset = COALESCE(?, crop_offset), container_id = NULL, child_ready = 0 WHERE id = ?")
     .bind(size.width, size.height, buf.byteLength, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), itemId)
     .run();
@@ -535,6 +542,7 @@ async function state(env: Env, principal: Principal, now: number, origin: string
         }
       : null,
     cronSeenAt: Number((await getSetting(env, "cron_seen_at")) ?? 0),
+    storage: await storageUse(env),
     now,
   });
 }
@@ -551,6 +559,7 @@ async function due(env: Env, now: number): Promise<Response> {
     needsApproval: by.needs_approval ?? 0,
     instagramConnected: !!account,
     tokenDaysLeft: daysLeft,
+    storage: await storageUse(env),
   });
 }
 

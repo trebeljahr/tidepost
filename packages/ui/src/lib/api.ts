@@ -42,6 +42,8 @@ export interface AppState {
   /** Whether this instance has IG_APP_ID/IG_APP_SECRET for the Connect button, and the redirect URI to register at Meta. */
   instagramLogin?: { configured: boolean; redirectUri: string };
   cronSeenAt: number;
+  /** Photo storage and unpublished posts against this instance's limits (older Workers leave it out). */
+  storage?: StorageUse;
   now: number;
 }
 
@@ -52,6 +54,14 @@ export interface GridItem {
   permalink: string | null;
   timestamp: string | null;
   dhash: string | null;
+}
+
+export interface StorageUse {
+  usedBytes: number;
+  limitBytes: number;
+  openPosts: number;
+  maxOpenPosts: number;
+  nearlyFull: boolean;
 }
 
 export interface Grid {
