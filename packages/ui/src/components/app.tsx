@@ -58,13 +58,18 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
   }, [hostAuthenticated]);
   useEffect(checkAuth, [checkAuth]);
 
+  // Background loads keep their own error, cleared by the next load that works, so a
+  // dropped connection does not leave a stale message on screen.
+  const [loadError, setLoadError] = useState<string | null>(null);
   const refresh = useCallback(() => {
     const fail = (e: unknown) => {
       if (e instanceof ApiError && e.status === 401) checkAuth();
-      else setError(e instanceof Error ? e.message : String(e));
+      else if (e instanceof ApiError) setLoadError(e.message);
+      else setLoadError("Can't reach tidepost right now. It tries again by itself.");
     };
-    api<AppState>("/api/state").then(setState, fail);
-    api<{ posts: Post[] }>("/api/posts").then((r) => setPosts(r.posts), fail);
+    const ok = () => setLoadError(null);
+    api<AppState>("/api/state").then((st) => (setState(st), ok()), fail);
+    api<{ posts: Post[] }>("/api/posts").then((r) => (setPosts(r.posts), ok()), fail);
     api<Grid>("/api/grid").then(setGrid, () => undefined);
   }, [checkAuth]);
 
@@ -72,7 +77,11 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
     if (!auth?.signedIn) return;
     refresh();
     const t = setInterval(refresh, 30_000);
-    return () => clearInterval(t);
+    window.addEventListener("online", refresh);
+    return () => {
+      clearInterval(t);
+      window.removeEventListener("online", refresh);
+    };
   }, [auth?.signedIn, refresh]);
 
   if (!auth) return <p className="p-6 text-sm text-zinc-500">{error ?? "Loading…"}</p>;
@@ -126,6 +135,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
         {ig && ig.daysLeft < 14 && <Notice tone="warn">Your Instagram token expires in {ig.daysLeft} days and could not be renewed. Paste a new one in Settings{state?.kind === "token" ? " on your tidepost itself" : ""}.</Notice>}
         {state && state.cronSeenAt > 0 && state.now - state.cronSeenAt > 600 && <Notice tone="warn">The publisher has not run for over 10 minutes. Check the Cron Trigger of this Worker in Cloudflare.</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
+        {loadError && !error && <Notice tone="warn">{loadError}</Notice>}
       </div>
 
       {route.view === "queue" && <Queue posts={posts} onOpen={open} />}
