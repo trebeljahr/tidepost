@@ -37,7 +37,7 @@ function fakeServer() {
     if (!itemId) {
       check(p, ctx);
       itemId = `item${++n}`;
-      cur = bump({ ...p, items: [...p.items, { id: itemId, position: p.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset }] });
+      cur = bump({ ...p, items: [...p.items, { id: itemId, position: p.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset, cropZoom: op.zoom ?? null, cropCross: op.cross ?? null }] });
       posts.set(p.id, cur);
       calls.push(`photo ${p.id} ${op.alt}`);
       await ctx.uploaded(itemId);

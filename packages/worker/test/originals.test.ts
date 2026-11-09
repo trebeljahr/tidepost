@@ -30,7 +30,7 @@ interface PostJson {
   id: string;
   version: number;
   status: string;
-  items: { id: string; width: number; height: number; original: { type: string; bytes: number } | null; cropOffset: number | null }[];
+  items: { id: string; width: number; height: number; original: { type: string; bytes: number } | null; cropOffset: number | null; cropZoom: number | null; cropCross: number | null }[];
 }
 
 async function draftWithPhoto(token: string): Promise<{ post: PostJson; itemId: string }> {
@@ -90,6 +90,16 @@ describe("originals", () => {
     expect(after.items[0]).toMatchObject({ id: itemId, width: 1080, height: 1080, cropOffset: 0.9 });
     expect(after.version).toBe(post.version + 1);
     expect((await send(token, `/api/items/${itemId}/image`, "PUT", PNG)).status).toBe(415);
+  });
+
+  it("keeps a smaller crop box's size and place, clamped; older uploads have none", async () => {
+    const token = await makeToken("read drafts");
+    const { post, itemId } = await draftWithPhoto(token);
+    expect(post.items[0]).toMatchObject({ cropZoom: null, cropCross: null });
+    const res = await send(token, `/api/items/${itemId}/image`, "PUT", fakeJpeg(1080, 1350), { "content-type": "image/jpeg", "x-crop-offset": "0.4", "x-crop-zoom": "1.5", "x-crop-cross": "2" });
+    expect(((await res.json()) as PostJson).items[0]).toMatchObject({ cropOffset: 0.4, cropZoom: 1.5, cropCross: 1 });
+    const kept = await send(token, `/api/items/${itemId}/original`, "PUT", PNG, { "content-type": "image/png", "x-crop-zoom": "nope" });
+    expect(((await kept.json()) as PostJson).items[0]).toMatchObject({ cropZoom: 1.5, cropCross: 1 });
   });
 
   it("lets drafts tokens change photos of drafts only", async () => {

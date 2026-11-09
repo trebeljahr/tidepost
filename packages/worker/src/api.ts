@@ -47,6 +47,8 @@ interface ItemDb {
   crop_offset: number | null;
   alt_suggestion: string | null;
   user_tags: string | null;
+  crop_zoom: number | null;
+  crop_cross: number | null;
 }
 
 type Open = { mode: string; status: "queued" | "working" }[];
@@ -63,7 +65,7 @@ async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> 
   const map = new Map<string, ItemDb[]>();
   if (!ids.length) return map;
   const { results } = await env.DB.prepare(
-    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, alt_suggestion, user_tags FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
+    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, crop_zoom, crop_cross, alt_suggestion, user_tags FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
   )
     .bind(...ids)
     .all<ItemDb>();
@@ -106,6 +108,8 @@ function present(p: PostDb, items: ItemDb[], open: Open = []) {
       cropOffset: i.crop_offset,
       altSuggestion: i.alt_suggestion,
       userTags: readTags(i.user_tags),
+      cropZoom: i.crop_zoom,
+      cropCross: i.crop_cross,
     })),
     /** Suggestion requests a helper has not answered yet: queued (waiting for a helper) or working. */
     suggesting: open,
@@ -153,12 +157,20 @@ export function imageType(buf: Uint8Array): "image/jpeg" | "image/png" | "image/
   return null;
 }
 
-/** `x-crop-offset`: the crop box's position along the long side, 0..1; null when absent or invalid. */
-function cropOffsetOf(req: Request): number | null {
-  const raw = req.headers.get("x-crop-offset");
+function numberHeader(req: Request, name: string, lo: number, hi: number): number | null {
+  const raw = req.headers.get(name);
   if (raw === null || raw === "") return null;
   const n = Number(raw);
-  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : null;
+}
+
+/**
+ * Where the editor put the crop box, so the photo can be cropped again from there:
+ * `x-crop-offset` and `x-crop-cross` its position (0..1), `x-crop-zoom` its size (1 = largest).
+ * Each is null when absent or invalid.
+ */
+function cropOf(req: Request): [offset: number | null, zoom: number | null, cross: number | null] {
+  return [numberHeader(req, "x-crop-offset", 0, 1), numberHeader(req, "x-crop-zoom", 1, 10), numberHeader(req, "x-crop-cross", 0, 1)];
 }
 
 /** Any edit drops the approval: what was approved is no longer what would be published. */
@@ -521,9 +533,9 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
   const kvKey = `photo/${id}`;
   await env.PHOTOS.put(kvKey, buf, { metadata: photoMeta(postId, now) });
   await env.DB.prepare(
-    "INSERT INTO items (id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, crop_offset, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO items (id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, crop_offset, crop_zoom, crop_cross, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), now)
+    .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, ...cropOf(req), now)
     .run();
   await bump(env, postId, now);
   await scheduleAutoSuggest(env, postId, now);
@@ -561,8 +573,8 @@ async function putOriginal(env: Env, req: Request, itemId: string, principal: Pr
   await assertRoom(env, buf.byteLength - (it.original_key ? (it.original_bytes ?? 0) : 0));
   const key = `original/${itemId}`;
   await env.PHOTOS.put(key, buf, { metadata: photoMeta(it.post_id, nowSec(), { type }) });
-  await env.DB.prepare("UPDATE items SET original_key = ?, original_type = ?, original_bytes = ?, crop_offset = COALESCE(?, crop_offset) WHERE id = ?")
-    .bind(key, type, buf.byteLength, cropOffsetOf(req), itemId)
+  await env.DB.prepare("UPDATE items SET original_key = ?, original_type = ?, original_bytes = ?, crop_offset = COALESCE(?, crop_offset), crop_zoom = COALESCE(?, crop_zoom), crop_cross = COALESCE(?, crop_cross) WHERE id = ?")
+    .bind(key, type, buf.byteLength, ...cropOf(req), itemId)
     .run();
   return postResponse(env, it.post_id);
 }
@@ -588,8 +600,8 @@ async function replaceImage(env: Env, req: Request, itemId: string, principal: P
   const dhash = req.headers.get("x-dhash");
   await assertRoom(env, buf.byteLength - it.bytes);
   await env.PHOTOS.put(it.kv_key, buf, { metadata: photoMeta(it.post_id, now) });
-  await env.DB.prepare("UPDATE items SET width = ?, height = ?, bytes = ?, dhash = ?, crop_offset = COALESCE(?, crop_offset), container_id = NULL, child_ready = 0 WHERE id = ?")
-    .bind(size.width, size.height, buf.byteLength, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), itemId)
+  await env.DB.prepare("UPDATE items SET width = ?, height = ?, bytes = ?, dhash = ?, crop_offset = COALESCE(?, crop_offset), crop_zoom = COALESCE(?, crop_zoom), crop_cross = COALESCE(?, crop_cross), container_id = NULL, child_ready = 0 WHERE id = ?")
+    .bind(size.width, size.height, buf.byteLength, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, ...cropOf(req), itemId)
     .run();
   await bump(env, it.post_id, now);
   return postResponse(env, it.post_id);

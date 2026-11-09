@@ -8,7 +8,9 @@ export interface Pending {
   file?: Blob; // the kept copy (see readFile), uploaded as the original so the photo can be cropped again
   w: number;
   h: number;
-  offset: number; // 0..1 along the long side
+  offset: number; // 0..1 along the side the full-size box slides on
+  zoom?: number; // 1 = the largest box of the post's shape; larger = a smaller box
+  cross?: number; // 0..1 along the other side, once the box is smaller than the photo
   alt: string;
   dhash?: string;
   duplicateOf?: string;
@@ -65,13 +67,13 @@ export async function readFile(file: File): Promise<Pending> {
 export const ORIGINAL_TYPES = ["image/jpeg", "image/png", "image/webp"];
 
 /** A stored original, opened for cropping again. The caller revokes `src`. */
-export async function readOriginal(blob: Blob, key: string, offset: number): Promise<Pending> {
+export async function readOriginal(blob: Blob, key: string, crop: Crop): Promise<Pending> {
   const src = URL.createObjectURL(blob);
   const image = await loadImage(src).catch((e: unknown) => {
     URL.revokeObjectURL(src);
     throw e;
   });
-  return { key, name: key, src, w: image.naturalWidth, h: image.naturalHeight, offset, alt: "" };
+  return { key, name: key, src, w: image.naturalWidth, h: image.naturalHeight, ...crop, alt: "" };
 }
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -83,15 +85,99 @@ export function loadImage(src: string): Promise<HTMLImageElement> {
   });
 }
 
-/** The crop box for the post's shape, slid along the photo's long side by `offset`. */
-export function cropBox(p: Pick<Pending, "w" | "h" | "offset">, aspect: Aspect): { x: number; y: number; w: number; h: number } {
+/** Where the crop box sits, as stored with each photo. */
+export type Crop = Pick<Pending, "offset" | "zoom" | "cross">;
+type CropSource = Pick<Pending, "w" | "h"> & Crop;
+export interface Box {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+export type Corner = "nw" | "ne" | "sw" | "se";
+
+/**
+ * Smallest crop box width, in pixels of the original. Half of the 1080 px Instagram shows: a
+ * smaller box would look soft, and Instagram's minimum is 320.
+ */
+export const MIN_CROP_WIDTH = 540;
+
+const clamp = (n: number, lo: number, hi: number): number => Math.min(hi, Math.max(lo, n));
+
+/** The largest box of the shape that fits, and whether it slides horizontally. */
+function fullBox(p: Pick<Pending, "w" | "h">, aspect: Aspect): { w: number; h: number; horizontal: boolean } {
   const ratio = ASPECTS[aspect];
-  if (p.w / p.h > ratio) {
-    const w = Math.round(p.h * ratio);
-    return { x: Math.round((p.w - w) * p.offset), y: 0, w, h: p.h };
-  }
-  const h = Math.round(p.w / ratio);
-  return { x: 0, y: Math.round((p.h - h) * p.offset), w: p.w, h };
+  return p.w / p.h > ratio ? { w: p.h * ratio, h: p.h, horizontal: true } : { w: p.w, h: p.w / ratio, horizontal: false };
+}
+
+/** How far the box may zoom in: down to MIN_CROP_WIDTH, never below 1. */
+export function maxZoom(p: Pick<Pending, "w" | "h">, aspect: Aspect): number {
+  return Math.max(1, fullBox(p, aspect).w / MIN_CROP_WIDTH);
+}
+
+/** The crop box for the post's shape: `zoom` sets its size, `offset` and `cross` its place. */
+export function cropBox(p: CropSource, aspect: Aspect): Box {
+  const full = fullBox(p, aspect);
+  const z = clamp(p.zoom ?? 1, 1, maxZoom(p, aspect));
+  const w = Math.round(full.w / z);
+  const h = Math.round(full.h / z);
+  const main = clamp(p.offset, 0, 1);
+  const cross = clamp(p.cross ?? 0.5, 0, 1);
+  const fx = full.horizontal ? main : cross;
+  const fy = full.horizontal ? cross : main;
+  return { x: Math.round((p.w - w) * fx), y: Math.round((p.h - h) * fy), w, h };
+}
+
+/** The crop that gives this box (width and top-left corner), kept inside the photo and the zoom limits. */
+export function cropFromBox(p: Pick<Pending, "w" | "h">, aspect: Aspect, box: Pick<Box, "x" | "y" | "w">): Required<Crop> {
+  const full = fullBox(p, aspect);
+  const zoom = clamp(full.w / box.w, 1, maxZoom(p, aspect));
+  const w = full.w / zoom;
+  const h = full.h / zoom;
+  const fx = p.w - w > 0.5 ? clamp(box.x / (p.w - w), 0, 1) : 0.5;
+  const fy = p.h - h > 0.5 ? clamp(box.y / (p.h - h), 0, 1) : 0.5;
+  return full.horizontal ? { offset: fx, cross: fy, zoom } : { offset: fy, cross: fx, zoom };
+}
+
+/** The crop after dragging the box by `dx`, `dy` pixels of the original. */
+export function moveCrop(p: CropSource, aspect: Aspect, dx: number, dy: number): Required<Crop> {
+  const b = cropBox(p, aspect);
+  return cropFromBox(p, aspect, { x: b.x + dx, y: b.y + dy, w: b.w });
+}
+
+/** The crop after dragging one corner to (`px`, `py`) in pixels of the original; the opposite corner stays put. */
+export function resizeCrop(p: CropSource, aspect: Aspect, corner: Corner, px: number, py: number): Required<Crop> {
+  const ratio = ASPECTS[aspect];
+  const b = cropBox(p, aspect);
+  const east = corner.endsWith("e");
+  const south = corner.startsWith("s");
+  const ax = east ? b.x : b.x + b.w;
+  const ay = south ? b.y : b.y + b.h;
+  const room = Math.min(east ? p.w - ax : ax, (south ? p.h - ay : ay) * ratio);
+  const wanted = Math.max((east ? px - ax : ax - px), (south ? py - ay : ay - py) * ratio);
+  const w = Math.max(Math.min(MIN_CROP_WIDTH, fullBox(p, aspect).w), Math.min(wanted, room));
+  const h = w / ratio;
+  return cropFromBox(p, aspect, { x: east ? ax : ax - w, y: south ? ay : ay - h, w });
+}
+
+/** The crop at `zoom` (1 = largest box), keeping the box's centre where it can. */
+export function zoomTo(p: CropSource, aspect: Aspect, zoom: number): Required<Crop> {
+  const b = cropBox(p, aspect);
+  const full = fullBox(p, aspect);
+  const z = clamp(zoom, 1, maxZoom(p, aspect));
+  const w = full.w / z;
+  const h = full.h / z;
+  return cropFromBox(p, aspect, { x: b.x + b.w / 2 - w / 2, y: b.y + b.h / 2 - h / 2, w });
+}
+
+/** The crop after scaling the box by `factor` around its centre (a pinch: >1 zooms in, so the box shrinks). */
+export function zoomCrop(p: CropSource, aspect: Aspect, factor: number): Required<Crop> {
+  return zoomTo(p, aspect, (fullBox(p, aspect).w / cropBox(p, aspect).w) * factor);
+}
+
+/** Request headers that store a photo's crop with it, so it can be cropped again from the same place. */
+export function cropHeaders(c: Crop): Record<string, string> {
+  return { "x-crop-offset": String(c.offset), "x-crop-zoom": String(c.zoom ?? 1), "x-crop-cross": String(c.cross ?? 0.5) };
 }
 
 /** Crop, resize to 1080 px wide and encode as JPEG (sRGB canvas), staying under 8 MB. */

@@ -1,11 +1,11 @@
 "use client";
 
 import { type Aspect, DUPLICATE_DISTANCE, MAX_ALT, MAX_CAPTION, MAX_HASHTAGS, MAX_ITEMS, MAX_MENTIONS, MAX_ORIGINAL_BYTES, captionStats, hamming } from "@starter/shared/limits";
-import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { type Grid, type Item, NetworkError, type Post, api, originalUrl, photoUrl } from "../lib/api";
 import { isLocalId } from "../lib/offline/queue";
 import { cachedGet, discardLocalPost, dropQueuedPhoto, editPost, loadPost, mustQueue, onSynced, queuePhoto, settled, useSync } from "../lib/offline/store";
-import { ORIGINAL_TYPES, type Pending, cropBox, exportJpeg, readFile, readOriginal } from "../lib/image";
+import { type Corner, type Crop, ORIGINAL_TYPES, OUTPUT_WIDTH, type Pending, cropBox, cropHeaders, exportJpeg, maxZoom, moveCrop, readFile, readOriginal, resizeCrop, zoomCrop, zoomTo } from "../lib/image";
 import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
@@ -21,48 +21,195 @@ interface Hashes {
   grid: { id: string; dhash: string; permalink: string | null }[];
 }
 
-/** The photo with the crop box on top; drag slides the box along the long side. */
+/** Press this long without moving to see only the crop. */
+const HOLD_MS = 350;
+/** Movement (CSS px) that turns a press into a drag. */
+const DRAG_SLOP = 6;
+
+type Gesture =
+  | { kind: "press"; x: number; y: number; start: Pending; timer: ReturnType<typeof setTimeout> }
+  | { kind: "move"; x: number; y: number; start: Pending }
+  | { kind: "resize"; corner: Corner; start: Pending }
+  | { kind: "pinch"; dist: number; start: Pending }
+  | { kind: "preview" }
+  /** Fingers still down after a pinch or a drag: they change nothing until all are lifted. */
+  | { kind: "idle" };
+
+const CORNERS: { corner: Corner; cls: string }[] = [
+  { corner: "nw", cls: "-left-5 -top-5 cursor-nwse-resize" },
+  { corner: "ne", cls: "-right-5 -top-5 cursor-nesw-resize" },
+  { corner: "sw", cls: "-bottom-5 -left-5 cursor-nesw-resize" },
+  { corner: "se", cls: "-bottom-5 -right-5 cursor-nwse-resize" },
+];
+
+/**
+ * The photo with the crop box on top. Drag moves the box, a corner (or a pinch, or ctrl + wheel)
+ * resizes it at the post's shape, and press-and-hold shows only what stays.
+ */
 function CropView({ p, aspect, onChange }: { p: Pending; aspect: Aspect; onChange: (p: Pending) => void }): ReactNode {
   const frame = useRef<HTMLDivElement>(null);
-  const drag = useRef<{ x: number; y: number; offset: number } | null>(null);
+  const gesture = useRef<Gesture | null>(null);
+  const pointers = useRef(new Map<number, { x: number; y: number }>());
+  const latest = useRef(p);
+  latest.current = p;
+  const [preview, setPreview] = useState(false);
   const box = cropBox(p, aspect);
-  const freeX = 1 - box.w / p.w;
-  const freeY = 1 - box.h / p.h;
-  const move = (e: React.PointerEvent) => {
-    if (!drag.current || !frame.current) return;
-    const rect = frame.current.getBoundingClientRect();
-    const delta = freeX > 0.001 ? (e.clientX - drag.current.x) / (rect.width * freeX) : freeY > 0.001 ? (e.clientY - drag.current.y) / (rect.height * freeY) : 0;
-    onChange({ ...p, offset: Math.min(1, Math.max(0, drag.current.offset + delta)) });
+  const zoomMax = maxZoom(p, aspect);
+  const zoom = Math.min(p.zoom ?? 1, zoomMax);
+
+  const set = useCallback((crop: Crop) => onChange({ ...latest.current, ...crop }), [onChange]);
+  /** Pixels of the original per CSS pixel of the frame. */
+  const scale = (): { sx: number; sy: number; rect: DOMRect } | null => {
+    const rect = frame.current?.getBoundingClientRect();
+    return rect && rect.width > 0 ? { sx: p.w / rect.width, sy: p.h / rect.height, rect } : null;
   };
+  const end = () => {
+    const g = gesture.current;
+    if (g?.kind === "press") clearTimeout(g.timer);
+    gesture.current = null;
+    setPreview(false);
+  };
+  const pinchDist = (): number => {
+    const [a, b] = [...pointers.current.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  };
+
+  // Trackpad pinch arrives as ctrl + wheel; plain wheel still scrolls the page.
+  useEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      set(zoomCrop(latest.current, aspect, Math.exp(-e.deltaY / 200)));
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    return () => el.removeEventListener("wheel", wheel);
+  }, [aspect, set]);
+  useEffect(() => end, []);
+
+  const down = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId); // keep getting moves when the finger leaves the photo
+    } catch {
+      // the pointer is already gone
+    }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const prev = gesture.current;
+    if (prev?.kind === "press") clearTimeout(prev.timer);
+    if (pointers.current.size >= 2) {
+      setPreview(false);
+      gesture.current = { kind: "pinch", dist: pinchDist(), start: latest.current };
+      return;
+    }
+    const corner = (e.target as HTMLElement).closest<HTMLElement>("[data-corner]")?.dataset.corner as Corner | undefined;
+    if (corner) {
+      gesture.current = { kind: "resize", corner, start: latest.current };
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (gesture.current?.kind !== "press") return;
+      gesture.current = { kind: "preview" };
+      setPreview(true);
+    }, HOLD_MS);
+    gesture.current = { kind: "press", x: e.clientX, y: e.clientY, start: latest.current, timer };
+  };
+
+  const move = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!pointers.current.has(e.pointerId)) return;
+    if (e.pointerType === "mouse" && e.buttons === 0) {
+      // The button came up outside the window: the drag is over.
+      pointers.current.delete(e.pointerId);
+      end();
+      return;
+    }
+    pointers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const g = gesture.current;
+    const s = scale();
+    if (!g || !s) return;
+    if (g.kind === "press") {
+      if (Math.hypot(e.clientX - g.x, e.clientY - g.y) < DRAG_SLOP) return;
+      clearTimeout(g.timer);
+      gesture.current = { kind: "move", x: g.x, y: g.y, start: g.start };
+    }
+    const now = gesture.current;
+    if (now?.kind === "move") set(moveCrop(now.start, aspect, (e.clientX - now.x) * s.sx, (e.clientY - now.y) * s.sy));
+    else if (now?.kind === "resize") set(resizeCrop(now.start, aspect, now.corner, (e.clientX - s.rect.left) * s.sx, (e.clientY - s.rect.top) * s.sy));
+    else if (now?.kind === "pinch" && now.dist > 0) set(zoomCrop(now.start, aspect, pinchDist() / now.dist));
+  };
+
+  const up = (e: React.PointerEvent<HTMLDivElement>) => {
+    pointers.current.delete(e.pointerId);
+    end();
+    // Lifting one finger of a pinch ends it; the finger still down does not start a drag.
+    if (pointers.current.size > 0) gesture.current = { kind: "idle" };
+  };
+
+  const pct = (n: number, of: number) => `${(n / of) * 100}%`;
   return (
-    <div
-      ref={frame}
-      className="relative mx-auto select-none overflow-hidden rounded-lg bg-black"
-      style={{ aspectRatio: `${p.w} / ${p.h}`, width: `min(100%, calc(55vh * ${p.w / p.h}))` }}
-    >
-      <img src={p.src} alt="" draggable={false} className="absolute inset-0 h-full w-full" />
+    <div className="space-y-2">
       <div
-        onPointerDown={(e) => {
-          (e.target as HTMLElement).setPointerCapture(e.pointerId);
-          drag.current = { x: e.clientX, y: e.clientY, offset: p.offset };
-        }}
+        ref={frame}
+        onPointerDown={down}
         onPointerMove={move}
-        onPointerUp={() => (drag.current = null)}
-        onPointerCancel={() => (drag.current = null)}
-        className={cn("absolute touch-none ring-2 ring-emerald-400", freeX > 0.001 ? "cursor-ew-resize" : freeY > 0.001 ? "cursor-ns-resize" : "")}
-        style={{
-          left: `${(box.x / p.w) * 100}%`,
-          top: `${(box.y / p.h) * 100}%`,
-          width: `${(box.w / p.w) * 100}%`,
-          height: `${(box.h / p.h) * 100}%`,
-          boxShadow: "0 0 0 9999px rgba(0,0,0,0.6)",
-        }}
+        onPointerUp={up}
+        onPointerCancel={up}
+        onContextMenu={(e) => e.preventDefault()}
+        className={cn("relative mx-auto touch-none select-none overflow-hidden rounded-lg", preview ? "bg-transparent" : "bg-black", !preview && "cursor-move")}
+        style={{ aspectRatio: `${p.w} / ${p.h}`, width: `min(100%, calc(55svh * ${p.w / p.h}))`, WebkitTouchCallout: "none" }}
+        aria-label="Crop: drag to move, drag a corner to resize, press and hold to preview"
       >
-        <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
-          {Array.from({ length: 9 }, (_, i) => (
-            <div key={i} className="border border-white/15" />
-          ))}
-        </div>
+        {preview ? (
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
+            <div
+              className="relative overflow-hidden rounded-sm"
+              style={box.w / box.h > p.w / p.h ? { width: "100%", aspectRatio: `${box.w} / ${box.h}` } : { height: "100%", aspectRatio: `${box.w} / ${box.h}` }}
+            >
+              <img src={p.src} alt="" draggable={false} className="absolute max-w-none" style={{ width: pct(p.w, box.w), height: pct(p.h, box.h), left: `-${pct(box.x, box.w)}`, top: `-${pct(box.y, box.h)}` }} />
+            </div>
+          </div>
+        ) : (
+          <>
+            <img src={p.src} alt="" draggable={false} className="pointer-events-none absolute inset-0 h-full w-full" />
+            <div
+              className="absolute ring-2 ring-emerald-400"
+              style={{ left: pct(box.x, p.w), top: pct(box.y, p.h), width: pct(box.w, p.w), height: pct(box.h, p.h), boxShadow: "0 0 0 9999px rgba(0,0,0,0.6)" }}
+            >
+              <div className="pointer-events-none absolute inset-0 grid grid-cols-3 grid-rows-3">
+                {Array.from({ length: 9 }, (_, i) => (
+                  <div key={i} className="border border-white/15" />
+                ))}
+              </div>
+              {zoomMax > 1.01 &&
+                CORNERS.map(({ corner, cls }) => (
+                  // 40 px hit area for a thumb; the visible handle is the small square in its middle.
+                  <div key={corner} data-corner={corner} className={cn("absolute flex h-10 w-10 items-center justify-center", cls)}>
+                    <span className="pointer-events-none h-3.5 w-3.5 rounded-sm border-2 border-emerald-400 bg-zinc-950" />
+                  </div>
+                ))}
+            </div>
+          </>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-zinc-500">
+        {zoomMax > 1.01 && (
+          <label className="flex items-center gap-2">
+            Size
+            <input
+              type="range"
+              min={1}
+              max={zoomMax}
+              step={0.01}
+              value={zoom}
+              onChange={(e) => set(zoomTo(p, aspect, Number(e.target.value)))}
+              className="w-28 accent-emerald-400"
+              aria-label="Crop size"
+            />
+          </label>
+        )}
+        <span>{preview ? "Showing only the crop." : "Press and hold the photo to see only the crop."}</span>
+        {box.w < OUTPUT_WIDTH && <span className="text-amber-300/80">{box.w} px wide: Instagram shows {OUTPUT_WIDTH}, so it may look softer.</span>}
       </div>
     </div>
   );
@@ -110,7 +257,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
       const p = list[i]!;
       const { blob, dhash, width, height } = await exportJpeg(p, aspect);
       const keep = p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type) ? p.file : undefined;
-      latest = await queuePhoto(latest, { jpeg: blob, dhash, alt: p.alt.slice(0, MAX_ALT), offset: p.offset, width, height, original: keep });
+      latest = await queuePhoto(latest, { jpeg: blob, dhash, alt: p.alt.slice(0, MAX_ALT), offset: p.offset, zoom: p.zoom, cross: p.cross, width, height, original: keep });
       URL.revokeObjectURL(p.src);
     }
     setPending([]);
@@ -147,7 +294,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
         const added = await api<Post & { addedItemId?: string }>(`/api/posts/${post.id}/items`, {
           method: "POST",
           body: blob,
-          headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), "x-crop-offset": String(p.offset) },
+          headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), ...cropHeaders(p) },
         });
         ids[i] = added.addedItemId;
         latest = added;
@@ -338,20 +485,23 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   );
 }
 
-async function openOriginal(item: Item, offset: number): Promise<Pending> {
+/** Where an item's crop box was saved; older photos have only an offset. */
+const cropOfItem = (item: Item): Crop => ({ offset: item.cropOffset ?? 0.5, zoom: item.cropZoom ?? 1, cross: item.cropCross ?? 0.5 });
+
+async function openOriginal(item: Item, crop: Crop): Promise<Pending> {
   const res = await fetch(originalUrl(item.id), { credentials: "same-origin" });
   if (!res.ok) throw new Error(`The original of this photo could not be loaded (HTTP ${res.status}).`);
-  return readOriginal(await res.blob(), item.id, offset);
+  return readOriginal(await res.blob(), item.id, crop);
 }
 
 /** Crop an item's JPEG again from its original, at the post's shape; replaces the photo in place. */
 async function saveCrop(item: Item, p: Pending, aspect: Aspect): Promise<Post> {
   const { blob, dhash } = await exportJpeg(p, aspect);
-  return api<Post>(`/api/items/${item.id}/image`, { method: "PUT", body: blob, headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-crop-offset": String(p.offset) } });
+  return api<Post>(`/api/items/${item.id}/image`, { method: "PUT", body: blob, headers: { "content-type": "image/jpeg", "x-dhash": dhash, ...cropHeaders(p) } });
 }
 
 async function recrop(item: Item, aspect: Aspect): Promise<Post> {
-  const p = await openOriginal(item, item.cropOffset ?? 0.5);
+  const p = await openOriginal(item, cropOfItem(item));
   try {
     return await saveCrop(item, p, aspect);
   } finally {
@@ -367,7 +517,7 @@ function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Asp
   useEffect(() => {
     let live = true;
     let src: string | null = null;
-    openOriginal(item, item.cropOffset ?? 0.5).then(
+    openOriginal(item, cropOfItem(item)).then(
       (opened) => {
         src = opened.src;
         if (live) setP(opened);
@@ -397,8 +547,15 @@ function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Asp
     }
   };
 
+  // Opened from a photo's row: bring the whole crop view on screen, which on a phone is below the fold.
+  const panel = useRef<HTMLDivElement>(null);
+  const loaded = !!p;
+  useEffect(() => {
+    if (loaded) panel.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" });
+  }, [loaded]);
+
   return (
-    <div className="space-y-2 rounded-lg border border-zinc-700 p-3">
+    <div ref={panel} className="w-full scroll-my-4 space-y-2 rounded-lg border border-zinc-700 p-3">
       {p ? <CropView p={p} aspect={aspect} onChange={setP} /> : !error && <p className="text-sm text-zinc-400">Loading the original…</p>}
       {error && <Notice tone="error">{error}</Notice>}
       <div className="flex flex-wrap items-center gap-2">
@@ -408,7 +565,7 @@ function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Asp
         <button className={btn} onClick={onClose} disabled={busy}>
           Cancel
         </button>
-        <span className="text-xs text-zinc-500">Drag the green box to choose what stays. Saving removes an approval.</span>
+        <span className="text-xs text-zinc-500">Drag the green box to choose what stays, its corners to resize it. Saving removes an approval.</span>
       </div>
     </div>
   );
@@ -616,72 +773,75 @@ export function Editor({
           {post.items.length > 0 && (
             <div className="mb-3 space-y-2">
               {post.items.map((it, i) => (
-                <div key={it.id} className="flex flex-wrap items-start gap-3 border-b border-zinc-900 pb-2 last:border-0 sm:flex-nowrap sm:border-0 sm:pb-0">
-                  <img src={photoUrl(it)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
-                  <div className="min-w-0 flex-1">
-                    <input
-                      key={`${it.id}:${it.altText}`}
-                      className={cn(input, "py-1.5")}
-                      placeholder="Alt text"
-                      maxLength={MAX_ALT}
-                      defaultValue={it.altText}
-                      disabled={!editable}
-                      onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
-                    />
-                    {editable && altFor(it) !== undefined && (
-                      <AltSuggestion
-                        text={altFor(it) ?? ""}
-                        onUse={() => {
-                          const text = altFor(it) ?? "";
-                          dropAlt(it.id);
-                          void patch({ alt: { [it.id]: text } });
-                        }}
-                        onDismiss={() => {
-                          dropAlt(it.id);
-                          if (it.altSuggestion) void patch({ dismissAlt: [it.id] });
-                        }}
+                <Fragment key={it.id}>
+                  <div className="flex flex-wrap items-start gap-3 border-b border-zinc-900 pb-2 last:border-0 sm:flex-nowrap sm:border-0 sm:pb-0">
+                    <img src={photoUrl(it)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
+                    <div className="min-w-0 flex-1">
+                      <input
+                        key={`${it.id}:${it.altText}`}
+                        className={cn(input, "py-1.5")}
+                        placeholder="Alt text"
+                        maxLength={MAX_ALT}
+                        defaultValue={it.altText}
+                        disabled={!editable}
+                        onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
                       />
-                    )}
-                    <TagSummary tags={it.userTags ?? []} />
-                    <p className="mt-1 text-xs text-zinc-500">
-                      {i + 1}. {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
-                    </p>
-                  </div>
-                  {editable && (
-                    <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
-                      {it.hasPhoto && (
-                        <button
-                          className={cn(iconBtn, "w-auto px-2 text-xs", tagging === it.id ? "text-emerald-300" : "text-zinc-400")}
-                          disabled={!!busy}
-                          aria-label={`Tag people on photo ${i + 1}`}
-                          onClick={() => setTagging(tagging === it.id ? null : it.id)}
-                        >
-                          people{it.userTags?.length ? ` ${it.userTags.length}` : ""}
-                        </button>
+                      {editable && altFor(it) !== undefined && (
+                        <AltSuggestion
+                          text={altFor(it) ?? ""}
+                          onUse={() => {
+                            const text = altFor(it) ?? "";
+                            dropAlt(it.id);
+                            void patch({ alt: { [it.id]: text } });
+                          }}
+                          onDismiss={() => {
+                            dropAlt(it.id);
+                            if (it.altSuggestion) void patch({ dismissAlt: [it.id] });
+                          }}
+                        />
                       )}
-                      {it.original && it.hasPhoto && sync.online && (
-                        <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
-                          crop
-                        </button>
-                      )}
-                      <button className={iconBtn} disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
-                        ↑
-                      </button>
-                      <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
-                        ↓
-                      </button>
-                      <button
-                        className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")}
-                        disabled={!!busy || (!isLocalId(it.id) && !canAct)}
-                        title={!isLocalId(it.id) && !canAct ? "Removing an uploaded photo needs a connection, with nothing of this post still waiting." : undefined}
-                        onClick={() => run("Removing…", async () => (isLocalId(it.id) ? (await dropQueuedPhoto(it.id), loadPost(post.id)) : api<Post>(`/api/items/${it.id}`, { method: "DELETE" })))}
-                        aria-label="Remove photo"
-                      >
-                        ✕
-                      </button>
+                      <TagSummary tags={it.userTags ?? []} />
+                      <p className="mt-1 text-xs text-zinc-500">
+                        {i + 1}. {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
+                      </p>
                     </div>
-                  )}
-                </div>
+                    {editable && (
+                      <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
+                        {it.hasPhoto && (
+                          <button
+                            className={cn(iconBtn, "w-auto px-2 text-xs", tagging === it.id ? "text-emerald-300" : "text-zinc-400")}
+                            disabled={!!busy}
+                            aria-label={`Tag people on photo ${i + 1}`}
+                            onClick={() => setTagging(tagging === it.id ? null : it.id)}
+                          >
+                            people{it.userTags?.length ? ` ${it.userTags.length}` : ""}
+                          </button>
+                        )}
+                        {it.original && it.hasPhoto && sync.online && (
+                          <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
+                            crop
+                          </button>
+                        )}
+                        <button className={iconBtn} disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
+                          ↑
+                        </button>
+                        <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
+                          ↓
+                        </button>
+                        <button
+                          className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")}
+                          disabled={!!busy || (!isLocalId(it.id) && !canAct)}
+                          title={!isLocalId(it.id) && !canAct ? "Removing an uploaded photo needs a connection, with nothing of this post still waiting." : undefined}
+                          onClick={() => run("Removing…", async () => (isLocalId(it.id) ? (await dropQueuedPhoto(it.id), loadPost(post.id)) : api<Post>(`/api/items/${it.id}`, { method: "DELETE" })))}
+                          aria-label="Remove photo"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  {editable && cropItem?.id === it.id && <Recropper key={cropItem.id} item={cropItem} aspect={post.aspect} onSaved={accept} onClose={() => setCropping(null)} />}
+                </Fragment>
               ))}
               {tagItem && (
                 <TagPhoto
@@ -695,7 +855,6 @@ export function Editor({
                   onClose={() => setTagging(null)}
                 />
               )}
-              {editable && cropItem && <Recropper key={cropItem.id} item={cropItem} aspect={post.aspect} onSaved={accept} onClose={() => setCropping(null)} />}
             </div>
           )}
           {editable && post.items.length < MAX_ITEMS && <Uploader post={post} hashes={hashes} onUploaded={accept} />}

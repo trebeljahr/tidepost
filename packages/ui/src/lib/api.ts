@@ -17,6 +17,9 @@ export interface Item {
   altSuggestion?: string | null;
   /** People tagged on this photo; Instagram shows them on it. Older Workers leave it out. */
   userTags?: UserTag[];
+  /** The crop box's size (1 = the largest box of the post's shape) and place along the other side; null on older photos. */
+  cropZoom: number | null;
+  cropCross: number | null;
 }
 
 export type Status = "draft" | "approved" | "publishing" | "published" | "failed" | "needs_approval";

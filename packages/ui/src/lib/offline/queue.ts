@@ -47,6 +47,8 @@ export type Op =
       dhash: string;
       alt: string;
       offset: number;
+      zoom?: number;
+      cross?: number;
       width: number;
       height: number;
       /** The kept copy for cropping again later; optional, as online. */
@@ -312,7 +314,7 @@ export function overlay(posts: Post[], entries: Entry[], ids: Record<string, str
         ...post,
         items: [
           ...post.items,
-          { id: op.itemId, position: post.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset, userTags: [] },
+          { id: op.itemId, position: post.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset, cropZoom: op.zoom ?? null, cropCross: op.cross ?? null, userTags: [] },
         ],
       };
     }

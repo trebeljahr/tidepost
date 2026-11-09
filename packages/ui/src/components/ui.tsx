@@ -14,7 +14,7 @@ export const btnDanger =
 export const iconBtn =
   "inline-flex h-11 w-11 items-center justify-center rounded-md border border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8";
 export const input =
-  "w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400 focus:outline-none [color-scheme:dark]";
+  "w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-base sm:text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400 focus:outline-none [color-scheme:dark]";
 
 export const STATUS: Record<Status, { label: string; cls: string }> = {
   draft: { label: "Draft", cls: "bg-zinc-800 text-zinc-300" },

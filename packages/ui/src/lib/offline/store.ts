@@ -7,6 +7,7 @@ import type { Aspect } from "@starter/shared/limits";
 import { useSyncExternalStore } from "react";
 import { ApiError, NetworkError, type Post, api, apiBase, onNetwork, setLocalPhoto } from "../api";
 import { type ReadCache, idbCache, idbStore, memoryCache, openDb } from "./idb";
+import { cropHeaders } from "../image";
 import {
   type Entry,
   type Op,
@@ -147,7 +148,7 @@ async function send(entry: Entry, ctx: SendContext): Promise<SendResult> {
           "content-type": "image/jpeg",
           "x-dhash": op.dhash,
           "x-alt-text": encodeURIComponent(op.alt),
-          "x-crop-offset": String(op.offset),
+          ...cropHeaders(op),
           ...(ctx.ifVersion !== null ? { "x-if-version": String(ctx.ifVersion) } : {}),
         },
       });
@@ -277,7 +278,7 @@ export async function editPost(post: Post, body: PatchBody): Promise<Post> {
 }
 
 /** Queue a cropped photo. The upload path for online posts stays in the editor. */
-export async function queuePhoto(post: Post, photo: { jpeg: Blob; dhash: string; alt: string; offset: number; width: number; height: number; original?: Blob }): Promise<Post> {
+export async function queuePhoto(post: Post, photo: { jpeg: Blob; dhash: string; alt: string; offset: number; zoom?: number; cross?: number; width: number; height: number; original?: Blob }): Promise<Post> {
   await add(post.id, isLocalId(post.id) ? null : post.version, { kind: "photo", itemId: localId(), ...photo });
   return viewOf(post);
 }
