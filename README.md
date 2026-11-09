@@ -5,7 +5,7 @@ Schedule Instagram posts from your own Cloudflare account. No subscription, no t
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/trebeljahr/tidepost)
 
 - **Plan**: a queue and a month calendar of everything that is scheduled, drafted, published or failed.
-- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps a copy of each photo (1440 px on the short side, enough for a full-quality crop in every shape) until the post is published, so you can move a crop or change the shape later without picking the files again.
+- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps a copy of each photo (1350 px on the short side, enough for a full 1080 px crop in every shape) until the post is published, so you can move a crop or change the shape later without picking the files again.
 - **Check**: see the post as it will look in the feed, and see where it lands on your profile grid among your real posts.
 - **Approve**: nothing goes out until you approve it. Any edit after approval removes the approval.
 - **Avoid repeats**: tidepost warns when a photo looks like one you already queued or posted.
@@ -27,7 +27,7 @@ Nothing on Cloudflare's free plan, and no card is needed. A busy month (60 posts
 
 If you hit a free limit, Cloudflare pauses that part until midnight UTC; nothing is billed. tidepost then retries on the next run.
 
-tidepost also sets its own limits, so a leaked API token or a bug cannot fill the account: 500 MB of photos and 100 unpublished posts. Past either, new photos or posts are refused with a clear message; nothing is deleted. Settings → Photo storage shows how much is used, and `GET /api/due` reports it for monitoring. Change the limits with the Worker variables `STORAGE_LIMIT_MB` and `MAX_OPEN_POSTS`. Once a day, the cron deletes photos that no post points to any more.
+tidepost also sets its own limits, so a leaked API token or a bug cannot fill the account: 500 MB of photos and 200 unpublished posts. Past either, new photos or posts are refused with a clear message; nothing is deleted. Settings → Photo storage shows how much is used, and `GET /api/due` reports it for monitoring. Change the limits with the Worker variables `STORAGE_LIMIT_MB` and `MAX_OPEN_POSTS`. Once a day, the cron deletes photos that no post points to any more.
 
 ## Set up
 

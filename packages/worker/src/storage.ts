@@ -7,7 +7,7 @@ import { HttpError } from "./util";
 
 const MB = 1024 * 1024;
 export const DEFAULT_LIMIT_MB = 500;
-export const DEFAULT_MAX_OPEN_POSTS = 100;
+export const DEFAULT_MAX_OPEN_POSTS = 200;
 /** Share of the limit at which Settings and `/api/due` start warning. */
 export const WARN_AT = 0.8;
 const SWEEP_EVERY_S = 86400;

@@ -14,14 +14,22 @@ export interface Pending {
   duplicateOf?: string;
 }
 
+/**
+ * Width of the JPEG that is published. Meta's publishing API takes 320–1440 px and scales wider
+ * photos down; the feed shows photos at about 1080 px, so more is stored but not seen.
+ */
 export const OUTPUT_WIDTH = 1080;
+/** JPEG quality of the published photo. Instagram encodes every photo again, so a higher setting only adds bytes. */
+export const OUTPUT_QUALITY = 0.85;
+/** JPEG quality of the kept copy used for cropping again. */
+const SOURCE_QUALITY = 0.85;
 
 /**
- * The kept copy of a picked photo: its short side at most 1440 px, which still gives a full
- * 1080 px crop in every shape (4:5 from a 3:2 photo needs 1350 px of height). A phone photo
+ * The kept copy of a picked photo: its short side at most 1350 px, the least that still gives a
+ * full 1080 px crop in every shape (4:5 from a 3:2 photo needs 1350 px of height). A phone photo
  * shrinks from 3–8 MB to well under 1 MB, so uploads are quick and storage stays small.
  */
-export const SOURCE_SHORT_SIDE = 1440;
+export const SOURCE_SHORT_SIDE = 1350;
 /** Canvas size browsers handle safely on phones (Safari's limit is about 16.7 million pixels). */
 const SOURCE_MAX_PIXELS = 12_000_000;
 
@@ -46,7 +54,7 @@ export async function readFile(file: File): Promise<Pending> {
     if (!ctx) throw new Error("This browser cannot draw images (no canvas).");
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(image, 0, 0, w, h);
-    const blob = await toBlob(canvas, 0.9);
+    const blob = await toBlob(canvas, SOURCE_QUALITY);
     return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src: URL.createObjectURL(blob), file: blob, w, h, offset: 0.5, alt: "" };
   } finally {
     URL.revokeObjectURL(full); // the full-size decode is not kept: ten phone photos would fill a phone's memory
@@ -99,7 +107,7 @@ export async function exportJpeg(p: Pending, aspect: Aspect): Promise<{ blob: Bl
   if (!ctx) throw new Error("This browser cannot draw images (no canvas).");
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(image, box.x, box.y, box.w, box.h, 0, 0, width, height);
-  let quality = 0.92;
+  let quality = OUTPUT_QUALITY;
   let blob = await toBlob(canvas, quality);
   while (blob.size > MAX_BYTES && quality > 0.5) {
     quality -= 0.1;

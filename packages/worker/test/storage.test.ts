@@ -61,7 +61,7 @@ describe("storage guardrails", () => {
     expect((await storageUse(E)).nearlyFull).toBe(true);
 
     await reset();
-    for (let i = 0; i < 100; i++) await E.DB.prepare("INSERT INTO posts (id, created_at, updated_at) VALUES (?, 0, 0)").bind(`p${i}`).run();
+    for (let i = 0; i < 200; i++) await E.DB.prepare("INSERT INTO posts (id, created_at, updated_at) VALUES (?, 0, 0)").bind(`p${i}`).run();
     const tooMany = await call(token, "/api/posts", { json: {} });
     expect(tooMany.status).toBe(429);
   });
