@@ -143,6 +143,17 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "content-type: application/json
 
 A suggestion shows up in the editor next to your caption. It is only used if you take it.
 
+### MCP server
+
+`packages/mcp` is an [MCP](https://modelcontextprotocol.io) server, so an agent such as Claude Code can turn a folder of photos into drafts:
+
+```bash
+claude mcp add tidepost -- npx tidepost-mcp https://posts.example.com
+# or from a checkout: node packages/mcp/bin/tidepost-mcp.mjs https://posts.example.com
+```
+
+It pairs like any other app (`read` and `drafts`), so you click Allow once. It crops each photo to 4:5, 1:1 or 1.91:1, resizes it to 1080 px wide, uploads it as JPEG with its dHash and skips photos tidepost already has. `ingest_folder` makes one draft per subfolder, or follows the grouping the agent passes. It can attach a caption suggestion. It never writes the caption, approves or publishes. Tools and options: [packages/mcp/README.md](packages/mcp/README.md).
+
 ## AI suggestions
 
 Settings → AI has one switch with five positions: Off (the default), your Anthropic API key, Chrome's on-device model (shown only where Chrome offers it), Ollama, or a paired helper. The editor then shows a **Suggest** row under the caption with three modes:

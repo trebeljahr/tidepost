@@ -1,0 +1,23 @@
+{
+  "name": "tidepost-mcp",
+  "version": "0.1.0",
+  "description": "MCP server for tidepost: lets an agent turn folders of photos into drafts and suggest captions. It never writes captions, approves or publishes.",
+  "type": "module",
+  "bin": { "tidepost-mcp": "./bin/tidepost-mcp.mjs" },
+  "files": ["bin", "src", "README.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "lint": "biome check --error-on-warnings bin src test",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "sharp": "^0.35.5",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "vitest": "4.1.11"
+  },
+  "license": "AGPL-3.0-or-later"
+}
