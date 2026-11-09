@@ -5,7 +5,7 @@ export interface Pending {
   key: string;
   name: string;
   src: string; // object URL of the original
-  file?: Blob; // the picked file, uploaded as the original so the photo can be cropped again
+  file?: Blob; // the kept copy (see readFile), uploaded as the original so the photo can be cropped again
   w: number;
   h: number;
   offset: number; // 0..1 along the long side
@@ -16,13 +16,41 @@ export interface Pending {
 
 export const OUTPUT_WIDTH = 1080;
 
+/**
+ * The kept copy of a picked photo: its short side at most 1440 px, which still gives a full
+ * 1080 px crop in every shape (4:5 from a 3:2 photo needs 1350 px of height). A phone photo
+ * shrinks from 3–8 MB to well under 1 MB, so uploads are quick and storage stays small.
+ */
+export const SOURCE_SHORT_SIDE = 1440;
+/** Canvas size browsers handle safely on phones (Safari's limit is about 16.7 million pixels). */
+const SOURCE_MAX_PIXELS = 12_000_000;
+
+/** Scale factor for the kept copy; never enlarges. */
+export function sourceScale(w: number, h: number): number {
+  return Math.min(1, SOURCE_SHORT_SIDE / Math.min(w, h), Math.sqrt(SOURCE_MAX_PIXELS / (w * h)));
+}
+
 export async function readFile(file: File): Promise<Pending> {
-  const src = URL.createObjectURL(file);
-  const image = await loadImage(src).catch(() => {
-    URL.revokeObjectURL(src);
-    throw new Error(`${file.name} is not an image this browser can open. HEIC photos: export them as JPEG first.`);
-  });
-  return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src, file, w: image.naturalWidth, h: image.naturalHeight, offset: 0.5, alt: "" };
+  const full = URL.createObjectURL(file);
+  try {
+    const image = await loadImage(full).catch(() => {
+      throw new Error(`${file.name} is not an image this browser can open. HEIC photos: export them as JPEG first.`);
+    });
+    const scale = sourceScale(image.naturalWidth, image.naturalHeight);
+    const w = Math.round(image.naturalWidth * scale);
+    const h = Math.round(image.naturalHeight * scale);
+    const canvas = document.createElement("canvas");
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) throw new Error("This browser cannot draw images (no canvas).");
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(image, 0, 0, w, h);
+    const blob = await toBlob(canvas, 0.9);
+    return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src: URL.createObjectURL(blob), file: blob, w, h, offset: 0.5, alt: "" };
+  } finally {
+    URL.revokeObjectURL(full); // the full-size decode is not kept: ten phone photos would fill a phone's memory
+  }
 }
 
 /** Formats the Worker keeps as originals (every browser decodes them for cropping again). */

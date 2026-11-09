@@ -436,7 +436,9 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
     .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), now)
     .run();
   await bump(env, postId, now);
-  return postResponse(env, postId);
+  // The new photo's id: uploads run side by side, so the last item of the post may be another one.
+  const p2 = await loadPost(env, postId);
+  return json({ ...present(p2, (await itemsOf(env, [postId])).get(postId) ?? []), addedItemId: id });
 }
 
 interface ItemRow {

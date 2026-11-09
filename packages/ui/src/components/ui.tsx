@@ -5,11 +5,14 @@ import type { Status } from "../lib/api";
 import { cn } from "../lib/cn";
 
 export const btn =
-  "inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 px-3 py-1.5 text-sm text-zinc-200 hover:border-zinc-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40";
+  "inline-flex items-center justify-center gap-1.5 rounded-md border border-zinc-700 bg-zinc-900 min-h-11 px-4 py-2 sm:min-h-0 sm:px-3 sm:py-1.5 text-sm text-zinc-200 hover:border-zinc-500 hover:text-white disabled:cursor-not-allowed disabled:opacity-40";
 export const btnPrimary =
-  "inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-500 px-3 py-1.5 text-sm font-medium text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40";
+  "inline-flex items-center justify-center gap-1.5 rounded-md bg-emerald-500 min-h-11 px-4 py-2 sm:min-h-0 sm:px-3 sm:py-1.5 text-sm font-medium text-black hover:bg-emerald-400 disabled:cursor-not-allowed disabled:opacity-40";
 export const btnDanger =
-  "inline-flex items-center justify-center gap-1.5 rounded-md border border-rose-800 px-3 py-1.5 text-sm text-rose-300 hover:border-rose-500 disabled:opacity-40";
+  "inline-flex items-center justify-center gap-1.5 rounded-md border border-rose-800 min-h-11 px-4 py-2 sm:min-h-0 sm:px-3 sm:py-1.5 text-sm text-rose-300 hover:border-rose-500 disabled:opacity-40";
+/** Square icon button: 44 px on phones (a safe thumb target), 32 px with a mouse. */
+export const iconBtn =
+  "inline-flex h-11 w-11 items-center justify-center rounded-md border border-zinc-800 text-zinc-400 hover:border-zinc-600 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-30 sm:h-8 sm:w-8";
 export const input =
   "w-full rounded-md border border-zinc-700 bg-zinc-900 px-3 py-2 text-sm text-zinc-100 placeholder:text-zinc-500 focus:border-zinc-400 focus:outline-none [color-scheme:dark]";
 

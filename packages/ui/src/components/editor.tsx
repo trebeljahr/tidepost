@@ -9,7 +9,7 @@ import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
 import { FeedPreview, ProfileGrid } from "./preview";
 import { AltSuggestion, SuggestBar, SuggestionView } from "./suggest";
-import { Card, Chip, Notice, btn, btnDanger, btnPrimary, input } from "./ui";
+import { Card, Chip, Notice, btn, btnDanger, btnPrimary, iconBtn, input } from "./ui";
 
 interface Hashes {
   own: { postId: string; itemId: string; dhash: string; status: string }[];
@@ -77,13 +77,16 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     setError(null);
     const list = [...files].filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|avif)$/i.test(f.name));
     const out: Pending[] = [];
-    for (const f of list.slice(0, Math.max(0, room - pending.length))) {
+    const take = list.slice(0, Math.max(0, room - pending.length));
+    for (let i = 0; i < take.length; i++) {
+      setBusy(`Reading photo ${i + 1} of ${take.length}…`);
       try {
-        out.push(await readFile(f));
+        out.push(await readFile(take[i]!));
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e));
       }
     }
+    setBusy(null);
     if (list.length > room - pending.length) setError(`A post holds ${MAX_ITEMS} photos; the extra ones were left out.`);
     setPending((p) => [...p, ...out]);
   };
@@ -99,41 +102,80 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     setBusy("Preparing…");
     setError(null);
     setNote(null);
-    let latest: Post | null = null;
+    const list = pending;
+    const ids: (string | undefined)[] = [];
     const notKept: number[] = [];
-    try {
-      for (let i = 0; i < pending.length; i++) {
-        const p = pending[i]!;
-        setBusy(`Uploading ${i + 1} of ${pending.length}…`);
+    let latest: Post | null = null;
+    let done = 0;
+    let next = 0;
+    // Three at a time: one photo's crop and upload overlap with the next one's.
+    const worker = async () => {
+      while (next < list.length) {
+        const i = next++;
+        const p = list[i]!;
         const { blob, dhash } = await exportJpeg(p, aspect);
-        latest = await api<Post>(`/api/posts/${post.id}/items`, {
+        const added = await api<Post & { addedItemId?: string }>(`/api/posts/${post.id}/items`, {
           method: "POST",
           body: blob,
           headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), "x-crop-offset": String(p.offset) },
         });
-        // The original goes up too, so the photo can be cropped again later. A photo without one still works.
-        const added = latest.items[latest.items.length - 1];
-        if (added && p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type)) {
+        ids[i] = added.addedItemId;
+        latest = added;
+        // The kept copy goes up too, so the photo can be cropped again later. A photo without one still works.
+        if (added.addedItemId && p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type)) {
           try {
-            latest = await api<Post>(`/api/items/${added.id}/original`, { method: "PUT", body: p.file, headers: { "content-type": p.file.type } });
+            latest = await api<Post>(`/api/items/${added.addedItemId}/original`, { method: "PUT", body: p.file, headers: { "content-type": p.file.type } });
           } catch {
             notKept.push(i + 1);
           }
         } else {
           notKept.push(i + 1);
         }
+        done++;
+        setBusy(`Uploaded ${done} of ${list.length}…`);
       }
-      for (const p of pending) URL.revokeObjectURL(p.src);
+    };
+    try {
+      setBusy(`Uploading ${list.length} photo${list.length === 1 ? "" : "s"}…`);
+      const results = await Promise.allSettled(Array.from({ length: Math.min(3, list.length) }, worker));
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      // Side-by-side uploads land in any order: put them back in the order they were picked, after the photos already there.
+      const mine = ids.filter((id): id is string => !!id);
+      if (latest && mine.length > 1) {
+        const before = (latest as Post).items.map((it) => it.id).filter((id) => !mine.includes(id));
+        latest = await api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: { order: [...before, ...mine] } });
+      }
+      if (failed) throw failed.reason;
+      for (const p of list) URL.revokeObjectURL(p.src);
       setPending([]);
       setSel(0);
-      if (notKept.length) setNote(`Photo ${notKept.join(", ")}: the original was not kept (JPEG, PNG or WebP up to 25 MB). To crop it again, add the file again.`);
+      if (notKept.length) setNote(`Photo ${notKept.sort((a, b) => a - b).join(", ")}: the original was not kept, so to crop it again, add the file again.`);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      // Photos that made it stay in the post; take them out of the list so a retry does not add them twice.
+      const left = list.filter((_, i) => !ids[i]);
+      for (const p of list.filter((_, i) => ids[i])) URL.revokeObjectURL(p.src);
+      setPending(left);
+      setSel(0);
+      setError(`${e instanceof Error ? e.message : String(e)}${left.length < list.length ? ` ${list.length - left.length} of ${list.length} photos were added; try again for the rest.` : ""}`);
     } finally {
       setBusy(null);
       if (latest) onUploaded(latest);
     }
   };
+
+  /** Move a picked photo earlier or later, before upload. */
+  const shift = (i: number, by: number) => {
+    const j = i + by;
+    if (j < 0 || j >= pending.length) return;
+    setPending((ps) => {
+      const out = [...ps];
+      const [moved] = out.splice(i, 1);
+      out.splice(j, 0, moved!);
+      return out;
+    });
+    setSel(j);
+  };
+  const dragFrom = useRef<number | null>(null);
 
   // Duplicate check on the cropped result, against queued and published photos and the grid.
   const current = pending[sel];
@@ -168,7 +210,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     >
       {!pending.length ? (
         <label className="flex cursor-pointer flex-col items-center gap-1 py-6 text-sm text-zinc-400">
-          <span className="text-zinc-200">Drop photos here or click to choose</span>
+          <span className="text-zinc-200">{busy ?? "Drop photos here or click to choose"}</span>
           <span className="text-xs">
             Cropped to {aspect} in your browser, saved as JPEG, 1080 px wide. {room} of {MAX_ITEMS} slots left.
           </span>
@@ -178,6 +220,22 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
         <div className="space-y-3">
           {current && <CropView p={current} aspect={aspect} onChange={(np) => setPending((ps) => ps.map((x) => (x.key === np.key ? { ...np, dhash: undefined, duplicateOf: undefined } : x)))} />}
           {current?.duplicateOf && <Notice tone="warn">This looks like {current.duplicateOf}. You can still add it.</Notice>}
+          {current && pending.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2">
+              <button className={btn} disabled={sel === 0 || !!busy} onClick={() => shift(sel, -1)} aria-label="Move this photo earlier">
+                ← Earlier
+              </button>
+              <span className="text-sm text-zinc-400">
+                Photo {sel + 1} of {pending.length}
+              </span>
+              <button className={btn} disabled={sel === pending.length - 1 || !!busy} onClick={() => shift(sel, 1)} aria-label="Move this photo later">
+                Later →
+              </button>
+              <button className={cn(btnDanger, "ml-auto")} disabled={!!busy} onClick={() => remove(sel)}>
+                Remove
+              </button>
+            </div>
+          )}
           {current && (
             <input className={input} placeholder="Alt text: describe the photo for people who can't see it" maxLength={MAX_ALT} value={current.alt} onChange={(e) => setPending((ps) => ps.map((x) => (x.key === current.key ? { ...x, alt: e.target.value } : x)))} />
           )}
@@ -185,24 +243,41 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
             {pending.map((p, i) => {
               const box = cropBox(p, aspect);
               return (
-                <div key={p.key} className="w-16 flex-none">
+                <div
+                  key={p.key}
+                  className="w-20 flex-none sm:w-16"
+                  draggable={!busy}
+                  onDragStart={(e) => {
+                    dragFrom.current = i;
+                    e.dataTransfer.effectAllowed = "move";
+                  }}
+                  onDragOver={(e) => {
+                    if (dragFrom.current !== null) e.preventDefault();
+                  }}
+                  onDrop={(e) => {
+                    if (dragFrom.current === null) return;
+                    e.preventDefault();
+                    e.stopPropagation(); // not a file drop
+                    shift(dragFrom.current, i - dragFrom.current);
+                    dragFrom.current = null;
+                  }}
+                  onDragEnd={() => (dragFrom.current = null)}
+                >
                   <button
                     onClick={() => setSel(i)}
-                    className={cn("relative block w-16 overflow-hidden rounded bg-zinc-900", i === sel ? "ring-2 ring-emerald-400" : "ring-1 ring-zinc-700")}
-                    style={{ aspectRatio: `${box.w} / ${box.h}`, maxHeight: "5rem" }}
+                    className={cn("relative block w-full overflow-hidden rounded bg-zinc-900", i === sel ? "ring-2 ring-emerald-400" : "ring-1 ring-zinc-700")}
+                    style={{ aspectRatio: `${box.w} / ${box.h}`, maxHeight: "6rem" }}
                     aria-label={`Photo ${i + 1}`}
                   >
+                    <span className="absolute left-1 top-1 z-10 rounded bg-black/70 px-1 text-[10px] text-zinc-200">{i + 1}</span>
                     <img src={p.src} alt="" className="absolute max-w-none" style={{ width: `${(p.w / box.w) * 100}%`, left: `${(-box.x / box.w) * 100}%`, top: `${(-box.y / box.h) * 100}%` }} />
                     {p.duplicateOf && <span className="absolute right-1 top-1 h-2 w-2 rounded-full bg-amber-400" />}
-                  </button>
-                  <button className="mt-1 w-full text-xs text-zinc-500 hover:text-rose-300" onClick={() => remove(i)}>
-                    remove
                   </button>
                 </div>
               );
             })}
             {pending.length < room && (
-              <label className="flex w-16 flex-none cursor-pointer items-center justify-center rounded border border-dashed border-zinc-700 text-xl text-zinc-500 hover:text-zinc-200" style={{ height: "5rem" }}>
+              <label className="flex w-20 flex-none cursor-pointer items-center justify-center rounded border border-dashed border-zinc-700 text-xl text-zinc-500 hover:text-zinc-200 sm:w-16" style={{ height: "5rem" }}>
                 +
                 <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => e.target.files && void add(e.target.files)} />
               </label>
@@ -215,7 +290,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
             <button className={btn} onClick={() => (pending.forEach((p) => URL.revokeObjectURL(p.src)), setPending([]))} disabled={!!busy}>
               Cancel
             </button>
-            <span className="text-xs text-zinc-500">Drag the green box to choose what stays.</span>
+            <span className="text-xs text-zinc-500">Drag the green box to choose what stays. Drag a thumbnail, or use Earlier and Later, to change the order.</span>
           </div>
         </div>
       )}
@@ -464,7 +539,7 @@ export function Editor({
           {post.items.length > 0 && (
             <div className="mb-3 space-y-2">
               {post.items.map((it, i) => (
-                <div key={it.id} className="flex items-start gap-3">
+                <div key={it.id} className="flex flex-wrap items-start gap-3 border-b border-zinc-900 pb-2 last:border-0 sm:flex-nowrap sm:border-0 sm:pb-0">
                   <img src={photoUrl(it)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
                   <div className="min-w-0 flex-1">
                     <input
@@ -492,19 +567,19 @@ export function Editor({
                     </p>
                   </div>
                   {editable && (
-                    <div className="flex flex-none gap-1 text-sm">
+                    <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
                       {it.original && it.hasPhoto && (
-                        <button className={cn("px-1 text-xs hover:text-zinc-200 disabled:opacity-30", cropping === it.id ? "text-emerald-300" : "text-zinc-500")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
+                        <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
                           crop
                         </button>
                       )}
-                      <button className="px-1 text-zinc-500 hover:text-zinc-200 disabled:opacity-30" disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
+                      <button className={iconBtn} disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
                         ↑
                       </button>
-                      <button className="px-1 text-zinc-500 hover:text-zinc-200 disabled:opacity-30" disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
+                      <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
                         ↓
                       </button>
-                      <button className="px-1 text-zinc-500 hover:text-rose-300" disabled={!!busy} onClick={() => run("Removing…", () => api<Post>(`/api/items/${it.id}`, { method: "DELETE" }))} aria-label="Remove photo">
+                      <button className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")} disabled={!!busy} onClick={() => run("Removing…", () => api<Post>(`/api/items/${it.id}`, { method: "DELETE" }))} aria-label="Remove photo">
                         ✕
                       </button>
                     </div>
@@ -578,25 +653,28 @@ export function Editor({
             </button>
           )}
           {busy && <span className="text-sm text-zinc-400">{busy}</span>}
-          <span className="ml-auto" />
-          {post.status !== "publishing" &&
-            (confirmDelete ? (
+        </div>
+        {dirty && post.approved && <p className="text-xs text-amber-300">Saving these changes removes the approval. Approve again afterwards.</p>}
+
+        {post.status !== "publishing" && (
+          <div className="mt-10 flex flex-wrap items-center justify-end gap-3 border-t border-zinc-800 pt-4">
+            {confirmDelete ? (
               <>
-                <span className="text-sm text-zinc-400">{post.status === "published" ? "Removes it from tidepost only, not from Instagram." : "Delete this post and its photos?"}</span>
-                <button className={btnDanger} onClick={() => run("Deleting…", async () => (await api(`/api/posts/${post.id}`, { method: "DELETE" }), onChanged(), onClose(), null))}>
-                  Delete
-                </button>
+                <span className="w-full text-sm text-zinc-400 sm:w-auto">{post.status === "published" ? "Removes it from tidepost only, not from Instagram." : "Delete this post and its photos? This cannot be undone."}</span>
                 <button className={btn} onClick={() => setConfirmDelete(false)}>
                   Keep
+                </button>
+                <button className={btnDanger} onClick={() => run("Deleting…", async () => (await api(`/api/posts/${post.id}`, { method: "DELETE" }), onChanged(), onClose(), null))}>
+                  Delete for good
                 </button>
               </>
             ) : (
               <button className={btnDanger} onClick={() => setConfirmDelete(true)}>
-                Delete
+                Delete post…
               </button>
-            ))}
-        </div>
-        {dirty && post.approved && <p className="text-xs text-amber-300">Saving these changes removes the approval. Approve again afterwards.</p>}
+            )}
+          </div>
+        )}
       </div>
 
       <div className="space-y-4">

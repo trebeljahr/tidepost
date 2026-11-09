@@ -46,6 +46,15 @@ async function draftWithPhoto(token: string): Promise<{ post: PostJson; itemId: 
 }
 
 describe("originals", () => {
+  it("names the photo it added, for uploads that run side by side", async () => {
+    const token = await makeToken("read drafts");
+    const { post } = await draftWithPhoto(token);
+    const res = await send(token, `/api/posts/${post.id}/items`, "POST", fakeJpeg(1080, 1350), { "content-type": "image/jpeg" });
+    const body = (await res.json()) as PostJson & { addedItemId: string };
+    expect(body.items.map((i) => i.id)).toContain(body.addedItemId);
+    expect(body.addedItemId).not.toBe(post.items[0]!.id);
+  });
+
   it("sniffs JPEG, PNG and WebP", () => {
     expect(imageType(fakeJpeg(10, 10))).toBe("image/jpeg");
     expect(imageType(PNG)).toBe("image/png");
