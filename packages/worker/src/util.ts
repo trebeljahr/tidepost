@@ -1,5 +1,10 @@
 export class HttpError extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    /** Extra fields for the JSON error body, such as `{ conflict: true, version }`. */
+    public extra?: Record<string, unknown>,
+  ) {
     super(message);
   }
 }

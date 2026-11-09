@@ -3,6 +3,7 @@
 import { startRegistration } from "@simplewebauthn/browser";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { type AppState, type StorageUse, api, href } from "../lib/api";
+import { clearReadCache } from "../lib/offline/store";
 import { fmt, relative } from "../lib/time";
 import { AiSettings } from "./suggest";
 import { Card, Notice, btn, btnDanger, btnPrimary, input } from "./ui";
@@ -258,10 +259,10 @@ export function Settings({ state, onChanged, pairCode }: { state: AppState | nul
       <Card>
         <h2 className="mb-2 font-medium text-zinc-100">Session</h2>
         <div className="flex gap-2">
-          <button className={btn} onClick={() => run(async () => (await api("/api/auth/logout", { json: {} }), location.reload()))}>
+          <button className={btn} onClick={() => run(async () => (await api("/api/auth/logout", { json: {} }), await clearReadCache(), location.reload()))}>
             Sign out
           </button>
-          <button className={btnDanger} onClick={() => run(async () => (await api("/api/auth/signout-everywhere", { json: {} }), location.reload()))}>
+          <button className={btnDanger} onClick={() => run(async () => (await api("/api/auth/signout-everywhere", { json: {} }), await clearReadCache(), location.reload()))}>
             Sign out on all devices
           </button>
         </div>

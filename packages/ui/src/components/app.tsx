@@ -1,13 +1,16 @@
 "use client";
 
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { type AppState, type Grid, type Post, ApiError, api, href, routePath } from "../lib/api";
+import { type AppState, type Grid, type Post, ApiError, NetworkError, api, href, routePath } from "../lib/api";
+import { overlay } from "../lib/offline/queue";
+import { cachedGet, isOnline, onSynced, queueNewPost, serverIdOf, startOffline, useSync } from "../lib/offline/store";
 import { cn } from "../lib/cn";
 import { type SetupState, SignIn } from "./auth";
 import { Connect } from "./connect";
 import { Editor } from "./editor";
 import { Guide } from "./guide";
 import { Settings } from "./settings";
+import { SyncStatus } from "./sync";
 import { Notice, btnPrimary } from "./ui";
 import { Calendar, GridView, Queue } from "./views";
 
@@ -47,6 +50,8 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
   const [posts, setPosts] = useState<Post[]>([]);
   const [grid, setGrid] = useState<Grid | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const sync = useSync();
+  useEffect(startOffline, []);
 
   useEffect(() => {
     const on = () => {
@@ -61,7 +66,8 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
 
   const checkAuth = useCallback(() => {
     if (hostAuthenticated) return;
-    api<{ signedIn: boolean; setup: SetupState }>("/api/auth/state").then(setAuth, (e) => setError(String(e.message ?? e)));
+    // Kept for offline: a phone in airplane mode still opens on the last-seen posts.
+    cachedGet<{ signedIn: boolean; setup: SetupState }>("/api/auth/state").then(setAuth, (e) => setError(String(e.message ?? e)));
   }, [hostAuthenticated]);
   useEffect(checkAuth, [checkAuth]);
 
@@ -72,13 +78,22 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
     const fail = (e: unknown) => {
       if (e instanceof ApiError && e.status === 401) checkAuth();
       else if (e instanceof ApiError) setLoadError(e.message);
+      else if (e instanceof NetworkError) setLoadError("Can't reach tidepost, and there is no copy from an earlier visit yet.");
       else setLoadError("Can't reach tidepost right now. It tries again by itself.");
     };
     const ok = () => setLoadError(null);
-    api<AppState>("/api/state").then((st) => (setState(st), ok()), fail);
-    api<{ posts: Post[] }>("/api/posts").then((r) => (setPosts(r.posts), ok()), fail);
-    api<Grid>("/api/grid").then(setGrid, () => undefined);
+    cachedGet<AppState>("/api/state").then((st) => (setState(st), ok()), fail);
+    cachedGet<{ posts: Post[] }>("/api/posts").then((r) => (setPosts(r.posts), ok()), fail);
+    cachedGet<Grid>("/api/grid").then(setGrid, () => undefined);
   }, [checkAuth]);
+  useEffect(() => onSynced(refresh), [refresh]);
+
+  // A queued draft that reached the server: move its open link to the real id.
+  useEffect(() => {
+    if (route.view !== "post") return;
+    const real = serverIdOf(route.id);
+    if (real) location.replace(href(`/post/${real}`));
+  }, [route, sync.ids]);
 
   useEffect(() => {
     if (!auth?.signedIn) return;
@@ -100,16 +115,20 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
   const open = (id: string) => go(`/post/${id}`);
   const newPost = async () => {
     try {
+      if (!isOnline()) return open(await queueNewPost());
       const p = await api<Post>("/api/posts", { json: {} });
       open(p.id);
       refresh();
     } catch (e) {
+      if (e instanceof NetworkError) return open(await queueNewPost());
       setError(e instanceof Error ? e.message : String(e));
     }
   };
 
+  // The posts as they will be once the queue has synced.
+  const shown = sync.entries.length ? overlay(posts, sync.entries, sync.ids) : posts;
   const ig = state?.instagram;
-  const attention = posts.filter((p) => p.status === "failed" || p.status === "needs_approval").length;
+  const attention = shown.filter((p) => p.status === "failed" || p.status === "needs_approval").length;
   const username = ig?.username ?? grid?.username ?? "";
 
   const postId = route.view === "post" ? route.id : undefined;
@@ -117,7 +136,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
   const side = route.view !== "connect";
   const main =
     route.view === "post" ? (
-      <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={posts} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />
+      <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={shown} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />
     ) : route.view === "settings" ? (
       <Settings state={state} onChanged={refresh} pairCode={route.pairCode} />
     ) : route.view === "guide" ? (
@@ -125,7 +144,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
     ) : route.view === "connect" ? (
       <Connect code={route.code} />
     ) : (
-      <GridView posts={posts} grid={grid} onOpen={open} onSynced={refresh} />
+      <GridView posts={shown} grid={grid} onOpen={open} onSynced={refresh} />
     );
 
   return (
@@ -149,6 +168,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
       </header>
 
       <div className="mb-4 space-y-2">
+        <SyncStatus sync={sync} />
         {state && !ig && state.kind === "token" && <Notice tone="warn">Instagram is not connected yet. Connect it on your tidepost itself, signed in with a passkey.</Notice>}
         {state && !ig && state.kind !== "token" && route.view !== "guide" && (
           <Notice tone="warn">
@@ -163,7 +183,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
         )}
         {state && state.cronSeenAt > 0 && state.now - state.cronSeenAt > 600 && <Notice tone="warn">The publisher has not run for over 10 minutes. Check the Cron Trigger of this Worker in Cloudflare.</Notice>}
         {error && <Notice tone="error">{error}</Notice>}
-        {loadError && !error && <Notice tone="warn">{loadError}</Notice>}
+        {loadError && !error && (sync.online || !posts.length) && <Notice tone="warn">{loadError}</Notice>}
       </div>
 
       {side ? (
@@ -180,7 +200,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
                 </button>
               ))}
             </div>
-            {list === "calendar" ? <Calendar posts={posts} active={postId} onOpen={open} /> : <Queue posts={posts} active={postId} onOpen={open} />}
+            {list === "calendar" ? <Calendar posts={shown} active={postId} onOpen={open} /> : <Queue posts={shown} sync={sync} active={postId} onOpen={open} />}
           </aside>
           <main className={cn("min-w-0", listView && "hidden lg:block")}>{main}</main>
         </div>

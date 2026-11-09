@@ -110,12 +110,21 @@ Publishing takes a few minutes for a carousel: tidepost creates one container pe
 
 A post that is more than 6 hours late (for example after a free-plan pause) goes back to "needs approval" instead of going out at a surprising time.
 
+### Offline
+
+tidepost opens without a connection on a device that has used it before. A service worker keeps the app and the photos you have seen; the browser keeps your last-seen posts and grid in IndexedDB.
+
+Offline you can write new drafts, add photos and edit captions, times and alt text. Photos are cropped and saved as JPEG on the device. These changes wait on the device and upload in order when the connection is back. The top of the page lists what is waiting and what failed.
+
+Each queued edit carries the post version it was made on. If the post changed on the server in the meantime, tidepost does not overwrite it: the edit shows as "Changed elsewhere", and you choose "Apply my edit anyway" or "Keep the server version". Approving and publishing always need a connection.
+
 ## Privacy
 
 - The Worker talks only to Instagram's API and Instagram's image servers (for your grid preview). There is no analytics, no telemetry and no update check.
 - AI suggestions are off until you pick a provider in Settings → AI, and the choice is saved in that browser only. With your own Anthropic key, the browser sends the caption and photos straight to api.anthropic.com; the key never reaches the Worker. Chrome's on-device model and Ollama run on your own device. A paired helper downloads the photos through links that expire after 1 hour.
 - Photos stay in your KV until they are published, then they are deleted.
 - `robots.txt` asks search engines to stay away.
+- Offline copies (posts, grid, photos you have seen) stay in that browser. Signing out deletes them; changes that have not synced yet stay until they sync or you discard them.
 
 ## API
 

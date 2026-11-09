@@ -2,7 +2,9 @@
 
 import { type Aspect, DUPLICATE_DISTANCE, MAX_ALT, MAX_CAPTION, MAX_HASHTAGS, MAX_ITEMS, MAX_MENTIONS, MAX_ORIGINAL_BYTES, captionStats, hamming } from "@starter/shared/limits";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type Grid, type Item, type Post, api, originalUrl, photoUrl } from "../lib/api";
+import { type Grid, type Item, NetworkError, type Post, api, originalUrl, photoUrl } from "../lib/api";
+import { isLocalId } from "../lib/offline/queue";
+import { cachedGet, discardLocalPost, dropQueuedPhoto, editPost, loadPost, mustQueue, onSynced, queuePhoto, settled, useSync } from "../lib/offline/store";
 import { ORIGINAL_TYPES, type Pending, cropBox, exportJpeg, readFile, readOriginal } from "../lib/image";
 import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
@@ -98,11 +100,38 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     setSel((s) => Math.max(0, Math.min(s, pending.length - 2)));
   };
 
+  /** Offline (or with earlier changes still waiting): crop each photo now and queue it, in order. */
+  const queueAll = async (list: Pending[]) => {
+    let latest: Post = post;
+    for (let i = 0; i < list.length; i++) {
+      setBusy(`Saving photo ${i + 1} of ${list.length} on this device…`);
+      const p = list[i]!;
+      const { blob, dhash, width, height } = await exportJpeg(p, aspect);
+      const keep = p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type) ? p.file : undefined;
+      latest = await queuePhoto(latest, { jpeg: blob, dhash, alt: p.alt.slice(0, MAX_ALT), offset: p.offset, width, height, original: keep });
+      URL.revokeObjectURL(p.src);
+    }
+    setPending([]);
+    setSel(0);
+    setNote(`${list.length} photo${list.length === 1 ? "" : "s"} saved on this device. They upload when you're back online.`);
+    onUploaded(latest);
+  };
+
   const upload = async () => {
     setBusy("Preparing…");
     setError(null);
     setNote(null);
     const list = pending;
+    if (mustQueue(post.id)) {
+      try {
+        await queueAll(list);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e));
+      } finally {
+        setBusy(null);
+      }
+      return;
+    }
     const ids: (string | undefined)[] = [];
     const notKept: number[] = [];
     let latest: Post | null = null;
@@ -154,6 +183,15 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
       // Photos that made it stay in the post; take them out of the list so a retry does not add them twice.
       const left = list.filter((_, i) => !ids[i]);
       for (const p of list.filter((_, i) => ids[i])) URL.revokeObjectURL(p.src);
+      if (e instanceof NetworkError && left.length) {
+        // The connection dropped: keep the rest on this device and send them later.
+        try {
+          await queueAll(left);
+          return;
+        } catch {
+          // fall through to the error below
+        }
+      }
       setPending(left);
       setSel(0);
       setError(`${e instanceof Error ? e.message : String(e)}${left.length < list.length ? ` ${list.length - left.length} of ${list.length} photos were added; try again for the rest.` : ""}`);
@@ -443,7 +481,7 @@ export function Editor({
   );
 
   useEffect(() => {
-    api<Post>(`/api/posts/${id}`).then(
+    loadPost(id).then(
       (p) => {
         setPost(p);
         setCaption(p.caption);
@@ -451,10 +489,36 @@ export function Editor({
       },
       (e) => setError(String(e.message ?? e)),
     );
-    api<Hashes>("/api/hashes").then(setHashes, () => setHashes({ own: [], grid: [] }));
+    cachedGet<Hashes>("/api/hashes").then(setHashes, () => setHashes({ own: [], grid: [] }));
   }, [id]);
 
+  // When queued changes reach the server, show the server's copy, but keep text being typed.
+  const live = useRef({ post, caption, when });
+  live.current = { post, caption, when };
+  useEffect(
+    () =>
+      onSynced(() => {
+        if (isLocalId(id)) return; // the app moves the link to the server id
+        loadPost(id).then(
+          (p) => {
+            const { post: was, caption: text, when: at } = live.current;
+            setPost(p);
+            if (!was || text === was.caption) setCaption(p.caption);
+            if (!was || fromLocalInput(at) === was.scheduledAt) setWhen(toLocalInput(p.scheduledAt));
+          },
+          () => undefined,
+        );
+      }),
+    [id],
+  );
+  const sync = useSync();
+
   if (!post) return <p className="p-6 text-sm text-zinc-400">{error ?? "Loading…"}</p>;
+
+  const local = isLocalId(post.id);
+  /** Approve, publish and the other server-side steps: online, and nothing of this post still waiting. */
+  const canAct = settled(post.id);
+  const waitingHere = sync.entries.some((e) => e.postId === post.id || sync.ids[e.postId] === post.id);
 
   const editable = ["draft", "approved", "failed", "needs_approval"].includes(post.status);
   const cropItem = post.items.find((it) => it.id === cropping && it.original && it.hasPhoto);
@@ -480,12 +544,19 @@ export function Editor({
     }
   };
 
-  const save = (): Promise<Post> => api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: { caption, scheduledAt: fromLocalInput(when) } });
-  const patch = (body: Record<string, unknown>) => run("Saving…", () => api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: body }));
+  // Only what changed, so a queued save describes itself plainly and touches nothing else.
+  const save = (): Promise<Post> => {
+    const at = fromLocalInput(when);
+    return editPost(post, { ...(caption !== post.caption ? { caption } : {}), ...(at !== post.scheduledAt ? { scheduledAt: at } : {}) });
+  };
+  const patch = (body: Parameters<typeof editPost>[1]) => run("Saving…", () => editPost(post, body));
 
+  /** Cropping again downloads the originals, so a new shape needs a connection once there are photos. */
+  const reshapeOffline = mustQueue(post.id) && post.items.length > 0;
   /** A new shape: every photo with its original is cropped again at its saved position. */
   const reshape = (aspect: Aspect) =>
     run("Saving…", async () => {
+      if (!post.items.length) return editPost(post, { aspect });
       let latest = await api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: { aspect } });
       const withOriginal = latest.items.filter((it) => it.original && it.hasPhoto);
       for (let i = 0; i < withOriginal.length; i++) {
@@ -531,7 +602,7 @@ export function Editor({
             <h2 className="mr-auto font-medium text-zinc-100">Photos</h2>
             <span className="text-xs text-zinc-500">Shape</span>
             {(["4:5", "1:1", "1.91:1"] as const).map((a) => (
-              <button key={a} className={cn(btn, "px-2 py-1 text-xs", post.aspect === a && "border-emerald-500 text-emerald-300")} disabled={!editable || !!busy} onClick={() => reshape(a)}>
+              <button key={a} className={cn(btn, "px-2 py-1 text-xs", post.aspect === a && "border-emerald-500 text-emerald-300")} disabled={!editable || !!busy || reshapeOffline} title={reshapeOffline ? "Changing the shape crops the photos again from their originals; that needs a connection." : undefined} onClick={() => reshape(a)}>
                 {a}
               </button>
             ))}
@@ -568,7 +639,7 @@ export function Editor({
                   </div>
                   {editable && (
                     <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
-                      {it.original && it.hasPhoto && (
+                      {it.original && it.hasPhoto && sync.online && (
                         <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
                           crop
                         </button>
@@ -579,7 +650,13 @@ export function Editor({
                       <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
                         ↓
                       </button>
-                      <button className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")} disabled={!!busy} onClick={() => run("Removing…", () => api<Post>(`/api/items/${it.id}`, { method: "DELETE" }))} aria-label="Remove photo">
+                      <button
+                        className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")}
+                        disabled={!!busy || (!isLocalId(it.id) && !canAct)}
+                        title={!isLocalId(it.id) && !canAct ? "Removing an uploaded photo needs a connection, with nothing of this post still waiting." : undefined}
+                        onClick={() => run("Removing…", async () => (isLocalId(it.id) ? (await dropQueuedPhoto(it.id), loadPost(post.id)) : api<Post>(`/api/items/${it.id}`, { method: "DELETE" })))}
+                        aria-label="Remove photo"
+                      >
                         ✕
                       </button>
                     </div>
@@ -601,10 +678,11 @@ export function Editor({
           </div>
           <textarea className={cn(input, "min-h-40 font-[inherit]")} value={caption} disabled={!editable} onChange={(e) => setCaption(e.target.value)} placeholder="Write your caption." />
           {editable && <SuggestionView post={post} caption={caption} onTake={() => setCaption(post.suggestion ?? "")} onDismiss={() => patch({ clearSuggestion: true })} />}
-          {editable && <SuggestBar post={post} caption={caption} onPost={(p) => setPost(p)} onAlt={(alt) => setAltSuggest((a) => ({ ...a, ...alt }))} />}
+          {editable && canAct && <SuggestBar post={post} caption={caption} onPost={(p) => setPost(p)} onAlt={(alt) => setAltSuggest((a) => ({ ...a, ...alt }))} />}
+          {editable && !canAct && <p className="mt-2 text-xs text-zinc-500">Suggestions need a connection, with this post's changes synced.</p>}
         </Card>
 
-        {captionSlot?.(post, setCaption, { caption, update: setPost })}
+        {!local && captionSlot?.(post, setCaption, { caption, update: setPost })}
 
         <Card>
           <h2 className="mb-2 font-medium text-zinc-100">When</h2>
@@ -633,27 +711,32 @@ export function Editor({
             </button>
           )}
           {editable && !post.approved && post.status !== "failed" && (
-            <button className={btnPrimary} disabled={!!busy || !when} onClick={() => approve(false)} title="Nothing is published without this">
+            <button className={btnPrimary} disabled={!!busy || !when || !canAct} onClick={() => approve(false)} title="Nothing is published without this">
               Approve for {when ? fmt(fromLocalInput(when)) : "…"}
             </button>
           )}
           {post.approved && (
-            <button className={btn} disabled={!!busy} onClick={() => run("…", () => api<Post>(`/api/posts/${post.id}/unapprove`, { json: {} }))}>
+            <button className={btn} disabled={!!busy || !canAct} onClick={() => run("…", () => api<Post>(`/api/posts/${post.id}/unapprove`, { json: {} }))}>
               Unapprove
             </button>
           )}
           {editable && post.status !== "failed" && (
-            <button className={btn} disabled={!!busy} onClick={() => approve(true)}>
+            <button className={btn} disabled={!!busy || !canAct} onClick={() => approve(true)}>
               Publish now
             </button>
           )}
           {post.status === "failed" && (
-            <button className={btnPrimary} disabled={!!busy} onClick={() => run("Retrying…", () => api<Post>(`/api/posts/${post.id}/retry`, { json: {} }))}>
+            <button className={btnPrimary} disabled={!!busy || !canAct} onClick={() => run("Retrying…", () => api<Post>(`/api/posts/${post.id}/retry`, { json: {} }))}>
               Retry now
             </button>
           )}
           {busy && <span className="text-sm text-zinc-400">{busy}</span>}
         </div>
+        {!canAct && (
+          <p className="text-xs text-zinc-500">
+            {!sync.online ? "Offline. Your edits are saved on this device and sync when you're back online. Approving and publishing need a connection." : waitingHere || local ? "This post has changes waiting to sync. Approving and publishing open up once they are on the server." : null}
+          </p>
+        )}
         {dirty && post.approved && <p className="text-xs text-amber-300">Saving these changes removes the approval. Approve again afterwards.</p>}
 
         {post.status !== "publishing" && (
@@ -664,7 +747,11 @@ export function Editor({
                 <button className={btn} onClick={() => setConfirmDelete(false)}>
                   Keep
                 </button>
-                <button className={btnDanger} onClick={() => run("Deleting…", async () => (await api(`/api/posts/${post.id}`, { method: "DELETE" }), onChanged(), onClose(), null))}>
+                <button
+                  className={btnDanger}
+                  disabled={!local && !canAct}
+                  onClick={() => run("Deleting…", async () => (local ? await discardLocalPost(post.id) : await api(`/api/posts/${post.id}`, { method: "DELETE" }), onChanged(), onClose(), null))}
+                >
                   Delete for good
                 </button>
               </>

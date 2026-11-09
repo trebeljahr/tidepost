@@ -7,7 +7,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "pnpm --filter @starter/shared run build && pnpm --filter @starter/client run build && node scripts/write-version-json.mjs packages/client/out/version.json",
+    "build": "pnpm --filter @starter/shared run build && pnpm --filter @starter/client run build && node scripts/write-version-json.mjs packages/client/out/version.json && node scripts/write-sw.mjs packages/client/out",
     "build:client": "pnpm --filter @starter/shared run build && pnpm --filter @starter/client run build",
     "test": "pnpm --filter @starter/shared run build && pnpm -r --if-present run test",
     "test:client": "pnpm --filter @starter/client run test",

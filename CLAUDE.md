@@ -5,10 +5,10 @@ Self-hosted Instagram scheduler that runs on your own Cloudflare account.
 ## Layout
 
 - **Worker:** `packages/worker` — Cloudflare Worker (API, passkeys via @simplewebauthn/server, cron publisher, token refresh, grid mirror), D1 migrations in `packages/worker/migrations`, KV for photos. Root `wrangler.jsonc` deploys it with the client export as static assets.
-- **UI:** `packages/ui` — React components (`TidepostApp`, `setApiBase`) so other apps can embed the same UI. Tailwind classes; hosts add `@source` for `packages/ui/src`.
+- **UI:** `packages/ui` — React components (`TidepostApp`, `setApiBase`) so other apps can embed the same UI. Tailwind classes; hosts add `@source` for `packages/ui/src`. Offline layer in `packages/ui/src/lib/offline` (IndexedDB read cache + write queue; edits carry `ifVersion` so a changed post answers 409 instead of being overwritten).
 - **Frontend host:** `packages/client` — Next.js static export (`packages/client/out`) that renders `TidepostApp`.
 - **Shared:** `packages/shared` — Instagram limits used by UI and Worker (`src/limits.ts`).
-- **Scripts:** `scripts/deploy.mjs` (deploy, then remote D1 migrations; optional custom domain from `TIDEPOST_DOMAIN` / `.deploy.env`), `scripts/write-version-json.mjs` (build info for the stale-tab check).
+- **Scripts:** `scripts/deploy.mjs` (deploy, then remote D1 migrations; optional custom domain from `TIDEPOST_DOMAIN` / `.deploy.env`), `scripts/write-version-json.mjs` (build info for the stale-tab check), `scripts/write-sw.mjs` (service worker from `scripts/sw-template.js`, with this build's files to keep offline).
 - **Project page:** `site/` — static HTML/CSS for tidepost.dev, its own assets-only Worker (`site/wrangler.jsonc`), deployed apart from the app by `pnpm run site:deploy` (`SITE_DOMAIN` in `.deploy.env`). No scripts, no cookies, no third-party requests (CSP enforces it). Copy follows the vault's copywriting rules; screenshots come from a local seeded app.
 - **Helper:** `packages/helper` — reference paired helper (`npx tidepost-helper <url>`), plain Node, runs `claude -p`. Protocol in README → "Paired helpers".
 

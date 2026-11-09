@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import "@/styles/globals.css";
 import { DeployRecovery } from "../components/deploy-recovery";
+import { OfflineShell } from "../components/offline-shell";
 
 export const metadata: Metadata = {
   title: {
@@ -31,6 +32,7 @@ export default function RootLayout({
             this app's writes in as `writes` so the offer waits for one in
             flight. Does nothing in development. */}
         <DeployRecovery />
+        <OfflineShell />
         {children}
       </body>
     </html>

@@ -152,6 +152,17 @@ function assertEditable(p: PostDb) {
   if (!EDITABLE.has(p.status)) throw new HttpError(409, p.status === "publishing" ? "This post is being published right now." : "This post is already published.");
 }
 
+/**
+ * Optional precondition for edits made offline: the client sends the version it last saw, and
+ * a post that changed since answers 409 with `conflict: true` instead of being overwritten.
+ */
+function assertVersion(p: PostDb, expected: unknown) {
+  if (expected === undefined || expected === null || expected === "") return;
+  const n = Number(expected);
+  if (!Number.isInteger(n)) throw new HttpError(400, "ifVersion must be a whole number.");
+  if (n !== p.version) throw new HttpError(409, "This post changed on the server since this edit was made.", { conflict: true, version: p.version });
+}
+
 export async function handleApi(env: Env, req: Request, path: string): Promise<Response> {
   const principal = await authenticate(env, req);
   const now = nowSec();
@@ -383,7 +394,9 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
     order?: string[];
     alt?: Record<string, string>;
     clearSuggestion?: boolean;
+    ifVersion?: number;
   }>(req);
+  assertVersion(p, body.ifVersion);
   const stmts: D1PreparedStatement[] = [];
   if (typeof body.caption === "string") stmts.push(env.DB.prepare("UPDATE posts SET caption = ? WHERE id = ?").bind(body.caption, id));
   if (body.aspect !== undefined) {
@@ -419,6 +432,7 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
   const p = await loadPost(env, postId);
   assertEditable(p);
   if (!hasScope(principal, "approve") && p.status !== "draft") throw new HttpError(403, "API tokens can only add photos to drafts.");
+  assertVersion(p, req.headers.get("x-if-version"));
   const count = (await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE post_id = ?").bind(postId).first<{ n: number }>())?.n ?? 0;
   if (count >= MAX_ITEMS) throw new HttpError(400, `A post can have ${MAX_ITEMS} photos at most.`);
   const len = Number(req.headers.get("content-length") ?? 0);

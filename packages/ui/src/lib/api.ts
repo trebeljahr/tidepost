@@ -75,10 +75,34 @@ export interface Grid {
 
 export class ApiError extends Error {
   status: number;
-  constructor(status: number, message: string) {
+  /** The parsed error body, for fields beyond `error` (a conflict's `version`). */
+  data: unknown;
+  constructor(status: number, message: string, data: unknown = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
+}
+
+/** The request never got an answer: offline, DNS, a dropped connection. */
+export class NetworkError extends Error {}
+
+type NetworkListener = (online: boolean) => void;
+const networkListeners = new Set<NetworkListener>();
+/** Hear whether the last API call reached the Worker; the offline queue uses it to pause and resume. */
+export function onNetwork(fn: NetworkListener): () => void {
+  networkListeners.add(fn);
+  return () => void networkListeners.delete(fn);
+}
+const reached = (online: boolean) => networkListeners.forEach((fn) => fn(online));
+
+/** Object URLs for photos that wait in the offline queue (their ids start with "local-"). */
+const localPhotos = new Map<string, string>();
+export function setLocalPhoto(itemId: string, objectUrl: string | null): void {
+  const old = localPhotos.get(itemId);
+  if (old && old !== objectUrl) URL.revokeObjectURL(old);
+  if (objectUrl) localPhotos.set(itemId, objectUrl);
+  else localPhotos.delete(itemId);
 }
 
 let BASE = "";
@@ -86,6 +110,8 @@ let BASE = "";
 export function setApiBase(base: string): void {
   BASE = base.replace(/\/$/, "");
 }
+/** The API base in use, "" for same origin. */
+export const apiBase = (): string => BASE;
 let HEADERS: Record<string, string> = {};
 /** Extra headers on every API call, for a host's own checks, such as a CSRF token. */
 export function setApiHeaders(headers: Record<string, string>): void {
@@ -111,8 +137,16 @@ export async function api<T>(path: string, init: { method?: string; json?: unkno
     headers["content-type"] = "application/json";
     body = JSON.stringify(init.json);
   }
-  const res = await fetch(url(path), { method: init.method ?? (body ? "POST" : "GET"), headers, body, credentials: "same-origin" });
-  const text = await res.text();
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetch(url(path), { method: init.method ?? (body ? "POST" : "GET"), headers, body, credentials: "same-origin" });
+    text = await res.text();
+  } catch {
+    reached(false);
+    throw new NetworkError("Can't reach tidepost. Check the connection.");
+  }
+  reached(true);
   let data: unknown = null;
   try {
     data = text ? JSON.parse(text) : null;
@@ -121,14 +155,17 @@ export async function api<T>(path: string, init: { method?: string; json?: unkno
   }
   if (!res.ok) {
     const msg = (data as { error?: string } | null)?.error ?? `HTTP ${res.status}`;
-    throw new ApiError(res.status, msg);
+    throw new ApiError(res.status, msg, data);
   }
   return data as T;
 }
 
 /** A photo's JPEG. Pass the item, not only its id, where the photo can change: a new crop keeps the id, so the URL carries its size and hash to skip the browser's cached copy. */
-export const photoUrl = (item: string | Pick<Item, "id" | "bytes" | "dhash">): string =>
-  typeof item === "string" ? url(`/api/items/${item}/image`) : url(`/api/items/${item.id}/image?v=${item.bytes}.${item.dhash ?? ""}`);
+export const photoUrl = (item: string | Pick<Item, "id" | "bytes" | "dhash">): string => {
+  const id = typeof item === "string" ? item : item.id;
+  if (id.startsWith("local-")) return localPhotos.get(id) ?? "";
+  return typeof item === "string" ? url(`/api/items/${item}/image`) : url(`/api/items/${item.id}/image?v=${item.bytes}.${item.dhash ?? ""}`);
+};
 export const originalUrl = (itemId: string): string => url(`/api/items/${itemId}/original`);
 export const gridUrl = (id: string): string => url(`/api/grid/${id}/image`);
 export const avatarUrl = (): string => url("/api/grid/avatar");

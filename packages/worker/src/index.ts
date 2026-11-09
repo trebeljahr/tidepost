@@ -41,7 +41,7 @@ export default {
     try {
       res = await route(req, env);
     } catch (e) {
-      if (e instanceof HttpError) res = json({ error: e.message }, e.status);
+      if (e instanceof HttpError) res = json({ ...e.extra, error: e.message }, e.status);
       else {
         console.error("unhandled", e);
         res = json({ error: "Something went wrong on the server. Check the Worker logs in Cloudflare." }, 500);

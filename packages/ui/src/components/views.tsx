@@ -4,11 +4,14 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type Grid, type Post, api, avatarUrl, photoUrl } from "../lib/api";
 import { cn } from "../lib/cn";
 import { dhashOfUrl } from "../lib/image";
+import { syncOf } from "../lib/offline/queue";
+import { type SyncSnapshot, isOnline } from "../lib/offline/store";
 import { dayKey, fmt, relative } from "../lib/time";
 import { ProfileGrid } from "./preview";
 import { Card, Chip, btn } from "./ui";
 
-function Row({ post, active, onOpen }: { post: Post; active: boolean; onOpen: () => void }): ReactNode {
+function Row({ post, active, onOpen, sync }: { post: Post; active: boolean; onOpen: () => void; sync?: SyncSnapshot }): ReactNode {
+  const s = sync ? syncOf(sync.entries, post.id, sync.ids) : null;
   const cover = post.items.find((i) => i.hasPhoto);
   const when = post.status === "published" ? post.publishedAt : post.scheduledAt;
   return (
@@ -21,12 +24,17 @@ function Row({ post, active, onOpen }: { post: Post; active: boolean; onOpen: ()
           {post.source === "api" ? " · from API" : ""}
         </span>
       </span>
+      {s && (s.failed > 0 || s.conflict > 0) ? (
+        <span className="rounded-full bg-rose-950 px-2 py-0.5 text-xs text-rose-300">Sync failed</span>
+      ) : s && s.waiting > 0 ? (
+        <span className="rounded-full bg-amber-950 px-2 py-0.5 text-xs text-amber-300">Waiting to sync</span>
+      ) : null}
       <Chip status={post.status} />
     </button>
   );
 }
 
-export function Queue({ posts, active, onOpen }: { posts: Post[]; active?: string; onOpen: (id: string) => void }): ReactNode {
+export function Queue({ posts, active, onOpen, sync }: { posts: Post[]; active?: string; onOpen: (id: string) => void; sync?: SyncSnapshot }): ReactNode {
   const groups: { title: string; list: Post[] }[] = [
     { title: "Needs your attention", list: posts.filter((p) => p.status === "failed" || p.status === "needs_approval") },
     { title: "Scheduled", list: posts.filter((p) => p.status === "approved" || p.status === "publishing").sort((a, b) => (a.scheduledAt ?? 0) - (b.scheduledAt ?? 0)) },
@@ -41,7 +49,7 @@ export function Queue({ posts, active, onOpen }: { posts: Post[]; active?: strin
             <Card key={g.title} className="p-2">
               <h2 className="px-2 pb-1 pt-1 text-sm font-medium text-zinc-400">{g.title}</h2>
               {g.list.map((p) => (
-                <Row key={p.id} post={p} active={p.id === active} onOpen={() => onOpen(p.id)} />
+                <Row key={p.id} post={p} sync={sync} active={p.id === active} onOpen={() => onOpen(p.id)} />
               ))}
             </Card>
           ),
@@ -148,7 +156,7 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
     if (!el || !grid?.more) return;
     const io = new IntersectionObserver(
       async (entries) => {
-        if (!entries.some((e) => e.isIntersecting) || loading.current) return;
+        if (!entries.some((e) => e.isIntersecting) || loading.current || !isOnline()) return;
         loading.current = true;
         setLoadingMore(true);
         try {
