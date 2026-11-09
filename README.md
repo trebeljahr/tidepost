@@ -10,6 +10,7 @@ Schedule Instagram posts from your own Cloudflare account. No subscription, no t
 - **Approve**: nothing goes out until you approve it. Any edit after approval removes the approval.
 - **Avoid repeats**: tidepost warns when a photo looks like one you already queued or posted.
 - **Stay within limits**: the caption editor counts characters (2,200), hashtags (30) and @mentions (20) and blocks approval past them.
+- **Get suggestions (optional, off by default)**: a review of your caption, alt text from the photos, or a draft. You choose who runs the model: your own Anthropic key, Chrome's on-device model, Ollama on your computer, or a paired helper that uses your Claude Code login. A suggestion appears next to your text and changes nothing until you take it.
 
 One deploy serves one person. There is no sign-up page; you sign in with a passkey.
 
@@ -110,12 +111,13 @@ A post that is more than 6 hours late (for example after a free-plan pause) goes
 ## Privacy
 
 - The Worker talks only to Instagram's API and Instagram's image servers (for your grid preview). There is no analytics, no telemetry and no update check.
+- AI suggestions are off until you pick a provider in Settings → AI, and the choice is saved in that browser only. With your own Anthropic key, the browser sends the caption and photos straight to api.anthropic.com; the key never reaches the Worker. Chrome's on-device model and Ollama run on your own device. A paired helper downloads the photos through links that expire after 1 hour.
 - Photos stay in your KV until they are published, then they are deleted.
 - `robots.txt` asks search engines to stay away.
 
 ## API
 
-API tokens (Settings → API tokens) let your own scripts add drafts. Scopes: `read` (list posts) and `drafts` (create drafts, add photos, attach a caption suggestion). A third scope, `approve`, is off unless you tick it: it lets an app you host yourself edit, approve and publish posts (for example a private dashboard that embeds the tidepost editor). No token can change Instagram settings, passkeys or tokens.
+API tokens (Settings → API tokens) let your own scripts add drafts. Scopes: `read` (list posts), `drafts` (create drafts, add photos, attach a caption suggestion) and `suggest` (answer Suggest requests, see [Paired helpers](#paired-helpers)). A fourth scope, `approve`, is off unless you tick it: it lets an app you host yourself edit, approve and publish posts (for example a private dashboard that embeds the tidepost editor). No token can change Instagram settings, passkeys or tokens.
 
 ```bash
 curl -H "Authorization: Bearer $TOKEN" -H "content-type: application/json" \
@@ -127,6 +129,47 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "content-type: application/json
 ```
 
 A suggestion shows up in the editor next to your caption. It is only used if you take it.
+
+## AI suggestions
+
+Settings → AI has one switch with five positions: Off (the default), your Anthropic API key, Chrome's on-device model (shown only where Chrome offers it), Ollama, or a paired helper. The editor then shows a **Suggest** row under the caption with three modes:
+
+- **Review my caption**: small fixes, shown as a word diff against your text.
+- **Alt text from the photos**: a proposal under each photo's alt-text field.
+- **Draft a caption**: a full draft from the photos and an optional note. You pick this mode yourself; it is never the default.
+
+Rules that hold for every provider:
+
+- A caption suggestion goes into the post's `suggestion` field; alt text appears next to the input. Your caption and alt text change only when you click **Put into the editor** or **Use**.
+- Approving stays a separate tap. When the caption you approve is still the suggested text, unedited, the editor says so above the Approve button.
+- A helper's token never approves or publishes. Only a token with the opt-in `approve` scope can, and pairing never creates one.
+
+**Anthropic key.** The key stays in the browser's localStorage. Requests go from the browser to api.anthropic.com with the `anthropic-dangerous-direct-browser-access` header; anyone who can use that browser profile can read the key, so create one with a spending limit.
+
+**Chrome on-device.** Uses Chrome's Prompt API (Gemini Nano, Chrome 148 and later on supported hardware). Chrome downloads the model once.
+
+**Ollama.** Run a vision model (for example `ollama pull gemma3`) and allow your tidepost's address: `OLLAMA_ORIGINS=https://posts.example.com ollama serve`.
+
+### Paired helpers
+
+A helper is a program on a computer you control that answers Suggest requests with a model you are signed in to. The reference helper uses Claude Code:
+
+```bash
+npx tidepost-helper https://posts.example.com          # or: node packages/helper/bin/tidepost-helper.mjs <url>
+npx tidepost-helper https://posts.example.com --cmd 'llm -m gpt-4o'   # any CLI: prompt on stdin, answer on stdout
+```
+
+The helper prints a code; type it under Settings → AI → Paired helper and click **Allow**. Anything that speaks these five calls can be a helper (a chat bot, a script on a home server):
+
+| Call | Auth | What it does |
+|---|---|---|
+| `POST /api/pair/start` `{name}` | none | Returns `{deviceCode, userCode, verifyUrl, expiresIn, interval}`. Show `userCode` to the person; keep `deviceCode` secret. Pairings expire after 10 minutes. |
+| `POST /api/pair/poll` `{deviceCode}` | none | `{status:"pending"}` until the person allows the code, then `{status:"allowed", token}` exactly once. 410 when expired or used. |
+| `GET /api/suggest/next?wait=25` | `Bearer <token>` | Long-polls up to 25 s. 204 when nothing is waiting; otherwise a job: `{id, postId, mode, caption, note, system, prompt, schema, photos:[{id, altText, url}]}`. Photo URLs expire after 1 hour. |
+| `POST /api/suggest/requests/<id>/result` | `Bearer <token>` | Send `{text}` (the model's raw answer, JSON inside is found), `{result:{caption, notes, alt}}`, or `{error}`. Only the helper that took the job can answer it. |
+| `POST /api/suggest/heartbeat` | `Bearer <token>` | Marks the helper online (the long-poll does this too). The UI shows a helper as online for 60 s after its last call. |
+
+The token has only the `suggest` scope: it cannot list posts, write drafts, change captions, approve or publish. Remove a helper in Settings → AI to revoke it. Requests that no helper takes within an hour, or that a helper takes and does not answer within 5 minutes, are marked failed.
 
 ## Develop
 
@@ -144,6 +187,7 @@ Layout:
 - `packages/client`: the static Next.js page that hosts the UI
 - `packages/shared`: Instagram limits shared by UI and Worker
 - `site`: the public project page (static HTML, deployed on its own with `pnpm run site:deploy`; `SITE_DOMAIN` in `.deploy.env` sets its domain). Self-hosters do not need it.
+- `packages/helper`: the reference paired helper (`tidepost-helper`), plain Node, no dependencies
 
 ## License
 

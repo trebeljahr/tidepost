@@ -16,6 +16,8 @@ export interface Post {
   status: Status;
   caption: string;
   suggestion: string | null;
+  /** The latest caption suggestion, kept after it is taken or dismissed (to flag unedited AI text). */
+  lastSuggestion: string | null;
   aspect: "4:5" | "1:1" | "1.91:1";
   scheduledAt: number | null;
   version: number;

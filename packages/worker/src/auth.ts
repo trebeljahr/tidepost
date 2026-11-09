@@ -69,17 +69,18 @@ export function requireSession(p: Principal) {
   if (p.kind !== "session") throw new HttpError(403, "This needs a signed-in browser, not an API token.");
 }
 
-export type Scope = "read" | "drafts" | "approve";
-export const SCOPES: readonly Scope[] = ["read", "drafts", "approve"];
+export type Scope = "read" | "drafts" | "suggest" | "approve";
+export const SCOPES: readonly Scope[] = ["read", "drafts", "suggest", "approve"];
 
 /**
  * Sessions may do everything. Tokens need the scope. `approve` is opt-in: it lets a
  * host app the person runs themselves act for them in the editor (edit, approve, publish), so it
- * implies read and drafts. It never covers Instagram settings, passkeys or tokens.
+ * implies read and drafts. It never covers Instagram settings, passkeys or tokens, and it does not
+ * make a token a paired helper: taking suggestion requests needs `suggest` itself.
  */
 export function hasScope(p: Principal, scope: Scope): boolean {
   if (p.kind === "session") return true;
-  return p.scopes.has(scope) || p.scopes.has("approve");
+  return p.scopes.has(scope) || (scope !== "suggest" && p.scopes.has("approve"));
 }
 
 export function requireScope(p: Principal, scope: Scope) {

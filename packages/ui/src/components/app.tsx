@@ -10,11 +10,13 @@ import { Settings } from "./settings";
 import { Notice, btnPrimary } from "./ui";
 import { Calendar, GridView, Queue } from "./views";
 
-type Route = { view: "queue" | "calendar" | "grid" | "settings" | "guide" } | { view: "post"; id: string };
+type Route = { view: "queue" | "calendar" | "grid" | "guide" } | { view: "settings"; pairCode?: string } | { view: "post"; id: string };
 
 function parse(hash: string): Route {
   const [, a, b] = routePath(hash).split("/");
   if (a === "post" && b) return { view: "post", id: b };
+  // A paired helper prints #/pair/<code>: open Settings → AI with the code filled in.
+  if (a === "pair" && b) return { view: "settings", pairCode: decodeURIComponent(b) };
   if (a === "calendar" || a === "grid" || a === "settings" || a === "guide") return { view: a };
   return { view: "queue" };
 }
@@ -127,7 +129,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
       {route.view === "queue" && <Queue posts={posts} onOpen={open} />}
       {route.view === "calendar" && <Calendar posts={posts} onOpen={open} />}
       {route.view === "grid" && <GridView posts={posts} grid={grid} onOpen={open} onSynced={refresh} />}
-      {route.view === "settings" && <Settings state={state} onChanged={refresh} />}
+      {route.view === "settings" && <Settings state={state} onChanged={refresh} pairCode={route.pairCode} />}
       {route.view === "guide" && <Guide />}
       {route.view === "post" && (
         <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={posts} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />

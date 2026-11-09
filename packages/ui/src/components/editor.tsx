@@ -6,7 +6,9 @@ import { type Grid, type Post, api, photoUrl } from "../lib/api";
 import { type Pending, cropBox, exportJpeg, readFile } from "../lib/image";
 import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
+import { sameCaption } from "@starter/shared/suggest";
 import { FeedPreview, ProfileGrid } from "./preview";
+import { AltSuggestion, SuggestBar, SuggestionView } from "./suggest";
 import { Card, Chip, Notice, btn, btnDanger, btnPrimary, input } from "./ui";
 
 interface Hashes {
@@ -254,6 +256,8 @@ export function Editor({
   const [error, setError] = useState<string | null>(null);
   const [hashes, setHashes] = useState<Hashes | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** Alt text proposals by item id, shown next to the inputs until used or dismissed. */
+  const [altSuggest, setAltSuggest] = useState<Record<string, string>>({});
 
   const accept = useCallback(
     (p: Post) => {
@@ -282,6 +286,12 @@ export function Editor({
   const editable = ["draft", "approved", "failed", "needs_approval"].includes(post.status);
   const stats = captionStats(caption);
   const dirty = caption !== post.caption || fromLocalInput(when) !== post.scheduledAt;
+  const unedited = sameCaption(caption, post.lastSuggestion);
+  const dropAlt = (itemId: string) =>
+    setAltSuggest((a) => {
+      const { [itemId]: _gone, ...rest } = a;
+      return rest;
+    });
 
   const run = async (label: string, fn: () => Promise<Post | null>) => {
     setBusy(label);
@@ -346,6 +356,7 @@ export function Editor({
                   <img src={photoUrl(it.id)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
                   <div className="min-w-0 flex-1">
                     <input
+                      key={`${it.id}:${it.altText}`}
                       className={cn(input, "py-1.5")}
                       placeholder="Alt text"
                       maxLength={MAX_ALT}
@@ -353,6 +364,17 @@ export function Editor({
                       disabled={!editable}
                       onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
                     />
+                    {editable && altSuggest[it.id] !== undefined && (
+                      <AltSuggestion
+                        text={altSuggest[it.id] ?? ""}
+                        onUse={() => {
+                          const text = altSuggest[it.id] ?? "";
+                          dropAlt(it.id);
+                          void patch({ alt: { [it.id]: text } });
+                        }}
+                        onDismiss={() => dropAlt(it.id)}
+                      />
+                    )}
                     <p className="mt-1 text-xs text-zinc-500">
                       {i + 1}. {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
                     </p>
@@ -385,20 +407,8 @@ export function Editor({
             <Counter value={stats.mentions} max={MAX_MENTIONS} label="@" />
           </div>
           <textarea className={cn(input, "min-h-40 font-[inherit]")} value={caption} disabled={!editable} onChange={(e) => setCaption(e.target.value)} placeholder="Write your caption." />
-          {post.suggestion && editable && (
-            <div className="mt-3 rounded-md border border-sky-900 bg-sky-950/30 p-3 text-sm">
-              <p className="mb-1 text-xs text-sky-300">Suggested caption (from an API client). It is only used if you take it.</p>
-              <p className="whitespace-pre-wrap text-zinc-200">{post.suggestion}</p>
-              <div className="mt-2 flex gap-2">
-                <button className={btn} onClick={() => setCaption(post.suggestion ?? "")}>
-                  Put into the editor
-                </button>
-                <button className={btn} onClick={() => patch({ clearSuggestion: true })}>
-                  Dismiss
-                </button>
-              </div>
-            </div>
-          )}
+          {editable && <SuggestionView post={post} caption={caption} onTake={() => setCaption(post.suggestion ?? "")} onDismiss={() => patch({ clearSuggestion: true })} />}
+          {editable && <SuggestBar post={post} caption={caption} onPost={(p) => setPost(p)} onAlt={(alt) => setAltSuggest((a) => ({ ...a, ...alt }))} />}
         </Card>
 
         {captionSlot?.(post, setCaption, { caption, update: setPost })}
@@ -419,6 +429,9 @@ export function Editor({
           </Notice>
         )}
         {error && <Notice tone="error">{error}</Notice>}
+        {editable && unedited && (
+          <Notice tone="warn">The caption is the suggested text, unedited. Approving publishes words you did not write yourself.</Notice>
+        )}
 
         <div className="flex flex-wrap items-center gap-2">
           {editable && (

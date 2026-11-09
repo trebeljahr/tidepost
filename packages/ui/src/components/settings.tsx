@@ -4,6 +4,7 @@ import { startRegistration } from "@simplewebauthn/browser";
 import { type ReactNode, useCallback, useEffect, useState } from "react";
 import { type AppState, api, href } from "../lib/api";
 import { fmt, relative } from "../lib/time";
+import { AiSettings } from "./suggest";
 import { Card, Notice, btn, btnDanger, btnPrimary, input } from "./ui";
 
 interface Passkey {
@@ -23,11 +24,11 @@ interface Token {
 /** AGPL-3.0 §13: people using a changed version over a network must be offered its source. Forks: point this at your copy. */
 export const SOURCE_URL = "https://github.com/trebeljahr/tidepost";
 
-export function Settings({ state, onChanged }: { state: AppState | null; onChanged: () => void }): ReactNode {
+export function Settings({ state, onChanged, pairCode }: { state: AppState | null; onChanged: () => void; pairCode?: string }): ReactNode {
   const [token, setToken] = useState("");
   const [passkeys, setPasskeys] = useState<Passkey[]>([]);
   const [tokens, setTokens] = useState<Token[]>([]);
-  const [newToken, setNewToken] = useState<{ name: string; read: boolean; drafts: boolean; approve: boolean }>({ name: "", read: true, drafts: false, approve: false });
+  const [newToken, setNewToken] = useState<{ name: string; read: boolean; drafts: boolean; suggest: boolean; approve: boolean }>({ name: "", read: true, drafts: false, suggest: false, approve: false });
   const [shown, setShown] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -181,10 +182,12 @@ export function Settings({ state, onChanged }: { state: AppState | null; onChang
         </button>
       </Card>
 
+      <AiSettings pairCode={pairCode} />
+
       <Card>
         <h2 className="mb-1 font-medium text-zinc-100">API tokens</h2>
         <p className="mb-3 text-sm text-zinc-400">
-          For scripts and helpers you run yourself. <b>read</b> lists posts; <b>drafts</b> creates drafts, adds photos and attaches caption suggestions. <b>approve</b> is for a private app you host yourself (for example a dashboard that embeds this editor): it can edit, approve and publish posts, so treat it like your passkey. No token can change Instagram settings, passkeys or tokens.
+          For scripts and helpers you run yourself. <b>read</b> lists posts; <b>drafts</b> creates drafts, adds photos and attaches caption suggestions; <b>suggest</b> answers the Suggest button (paired helpers get it). <b>approve</b> is for a private app you host yourself (for example a dashboard that embeds this editor): it can edit, approve and publish posts, so treat it like your passkey. No token can change Instagram settings, passkeys or tokens.
         </p>
         <ul className="mb-3 space-y-1 text-sm">
           {tokens.map((t) => (
@@ -206,19 +209,22 @@ export function Settings({ state, onChanged }: { state: AppState | null; onChang
           <label className="flex items-center gap-1 text-sm text-zinc-300">
             <input type="checkbox" checked={newToken.drafts} onChange={(e) => setNewToken({ ...newToken, drafts: e.target.checked })} /> drafts
           </label>
+          <label className="flex items-center gap-1 text-sm text-zinc-300">
+            <input type="checkbox" checked={newToken.suggest} onChange={(e) => setNewToken({ ...newToken, suggest: e.target.checked })} /> suggest
+          </label>
           <label className="flex items-center gap-1 text-sm text-amber-300" title="Can edit, approve and publish posts. Only for an app you host yourself.">
             <input type="checkbox" checked={newToken.approve} onChange={(e) => setNewToken({ ...newToken, approve: e.target.checked })} /> approve and publish
           </label>
           <button
             className={btn}
-            disabled={busy || (!newToken.read && !newToken.drafts && !newToken.approve)}
+            disabled={busy || (!newToken.read && !newToken.drafts && !newToken.suggest && !newToken.approve)}
             onClick={() =>
               run(async () => {
                 if (newToken.approve && !confirm("This token can edit, approve and publish posts to your Instagram. Create it?")) return;
-                const scopes = [newToken.read && "read", newToken.drafts && "drafts", newToken.approve && "approve"].filter(Boolean);
+                const scopes = [newToken.read && "read", newToken.drafts && "drafts", newToken.suggest && "suggest", newToken.approve && "approve"].filter(Boolean);
                 const r = await api<{ token: string }>("/api/tokens", { json: { name: newToken.name || "API token", scopes } });
                 setShown(r.token);
-                setNewToken({ name: "", read: true, drafts: false, approve: false });
+                setNewToken({ name: "", read: true, drafts: false, suggest: false, approve: false });
               })
             }
           >

@@ -6,6 +6,7 @@ import { handleCallback, handleDataDeletion, handleDeauthorize } from "./instagr
 import { serveMedia } from "./media";
 import { publishDue } from "./publisher";
 import { setSetting } from "./settings";
+import { cleanupSuggest, handleSuggest } from "./suggest";
 import { HttpError, json, nowSec } from "./util";
 
 const SECURITY_HEADERS: Record<string, string> = {
@@ -24,6 +25,8 @@ async function route(req: Request, env: Env): Promise<Response> {
   if (path === "/api/instagram/deauthorize" && req.method === "POST") return handleDeauthorize(env, req);
   if (path === "/api/instagram/data-deletion" && req.method === "POST") return handleDataDeletion(env, req);
   if (path.startsWith("/api/")) {
+    const suggest = await handleSuggest(env, req, path);
+    if (suggest) return suggest;
     const auth = await handleAuth(env, req, path);
     if (auth) return auth;
     return handleApi(env, req, path);
@@ -61,6 +64,7 @@ export default {
             await refreshTokenIfDue(env, now);
             await syncGrid(env, now);
             await cleanup(env, now);
+            await cleanupSuggest(env, now);
           } catch (e) {
             console.error("maintenance", e);
           }

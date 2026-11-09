@@ -14,6 +14,7 @@ interface PostDb {
   status: string;
   caption: string;
   suggestion: string | null;
+  last_suggestion: string | null;
   aspect: string;
   scheduled_at: number | null;
   version: number;
@@ -68,6 +69,7 @@ function present(p: PostDb, items: ItemDb[]) {
     status: p.status,
     caption: p.caption,
     suggestion: p.suggestion,
+    lastSuggestion: p.last_suggestion,
     aspect: p.aspect,
     scheduledAt: p.scheduled_at,
     version: p.version,
@@ -158,9 +160,9 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     const id = newId();
     const aspect = isAspect(body.aspect) ? body.aspect : "4:5";
     await env.DB.prepare(
-      "INSERT INTO posts (id, caption, suggestion, aspect, scheduled_at, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO posts (id, caption, suggestion, last_suggestion, aspect, scheduled_at, source, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
-      .bind(id, String(body.caption ?? ""), body.suggestion ?? null, aspect, body.scheduledAt ?? null, principal.kind === "token" ? "api" : "ui", now, now)
+      .bind(id, String(body.caption ?? ""), body.suggestion ?? null, body.suggestion ?? null, aspect, body.scheduledAt ?? null, principal.kind === "token" ? "api" : "ui", now, now)
       .run();
     return postResponse(env, id);
   }
@@ -267,7 +269,9 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       requireScope(principal, "drafts");
       const { suggestion } = await readJson<{ suggestion?: string | null }>(req);
       await loadPost(env, id);
-      await env.DB.prepare("UPDATE posts SET suggestion = ?, updated_at = ? WHERE id = ?").bind(suggestion ? String(suggestion).slice(0, 5000) : null, now, id).run();
+      const text = suggestion ? String(suggestion).slice(0, 5000) : null;
+      // last_suggestion survives a dismissal so the approve step can still tell an unedited suggestion.
+      await env.DB.prepare("UPDATE posts SET suggestion = ?, last_suggestion = COALESCE(?, last_suggestion), updated_at = ? WHERE id = ?").bind(text, text, now, id).run();
       return postResponse(env, id);
     }
     // Approving and publishing need a signed-in person, or a token they created with the opt-in "approve" scope.

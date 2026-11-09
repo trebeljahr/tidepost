@@ -1,0 +1,16 @@
+{
+  "name": "tidepost-helper",
+  "version": "0.1.0",
+  "description": "Answers tidepost's Suggest button with an AI CLI you are already signed in to (Claude Code by default).",
+  "type": "module",
+  "bin": { "tidepost-helper": "./bin/tidepost-helper.mjs" },
+  "files": ["bin", "README.md"],
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "lint": "biome check --error-on-warnings bin"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4"
+  },
+  "license": "AGPL-3.0-or-later"
+}

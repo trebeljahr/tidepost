@@ -18,5 +18,6 @@ export default defineConfig({
       },
     })),
   ],
-  test: { setupFiles: ["./test/apply-migrations.ts"] },
+  // Several requests per test inside workerd; 5 s is too tight on a busy machine.
+  test: { setupFiles: ["./test/apply-migrations.ts"], testTimeout: 30_000 },
 });

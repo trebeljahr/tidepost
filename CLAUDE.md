@@ -10,12 +10,14 @@ Self-hosted Instagram scheduler that runs on your own Cloudflare account.
 - **Shared:** `packages/shared` — Instagram limits used by UI and Worker (`src/limits.ts`).
 - **Scripts:** `scripts/deploy.mjs` (deploy, then remote D1 migrations; optional custom domain from `TIDEPOST_DOMAIN` / `.deploy.env`), `scripts/write-version-json.mjs` (build info for the stale-tab check).
 - **Project page:** `site/` — static HTML/CSS for tidepost.dev, its own assets-only Worker (`site/wrangler.jsonc`), deployed apart from the app by `pnpm run site:deploy` (`SITE_DOMAIN` in `.deploy.env`). No scripts, no cookies, no third-party requests (CSP enforces it). Copy follows the vault's copywriting rules; screenshots come from a local seeded app.
+- **Helper:** `packages/helper` — reference paired helper (`npx tidepost-helper <url>`), plain Node, runs `claude -p`. Protocol in README → "Paired helpers".
 
 The repo started from a `hatchkit` scaffold (`.hatchkit.json`); everything that is not Cloudflare-only has been removed.
 
 Rules that keep the open-source version clean:
 - No telemetry, analytics or update checks. The Worker talks only to graph.instagram.com and Instagram's image CDN.
 - Tokens approve or publish only with the opt-in `approve` scope, which only a passkey session can create. No token can change Instagram settings, passkeys or tokens.
+- AI suggestions: off by default, provider chosen per browser. A BYOK key stays in the browser and calls go browser → provider, never through the Worker. Output only lands in `posts.suggestion` or next to alt-text inputs; never auto-applied. The approve step flags an unedited suggested caption (`last_suggestion`). Only a passkey session can pair a helper.
 - Nothing specific to one person's instance (its URL, account IDs, private tools or notes) goes into this repo. Other apps integrate through the API and `packages/ui` slots.
 
 ## How to Run
