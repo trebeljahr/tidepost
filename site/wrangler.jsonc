@@ -1,0 +1,9 @@
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  // The public project page: static files only, no Worker code, no bindings.
+  // Deployed separately from the app with `pnpm run site:deploy`. Self-hosters never need it.
+  "name": "tidepost-site",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": true,
+  "assets": { "directory": "./public", "not_found_handling": "404-page" }
+}

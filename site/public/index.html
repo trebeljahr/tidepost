@@ -1,0 +1,145 @@
+<!doctype html>
+<!--
+  DRAFT COPY for Rico's edit (2026-11-09). Agent-written; not yet in Rico's voice.
+  Every claim is checked against the repo on this date (README, packages/shared/src/limits.ts,
+  packages/worker/src/publisher.ts, packages/worker/src/api.ts). Keep it that way when editing.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>tidepost: schedule Instagram posts from your own Cloudflare account</title>
+  <meta name="description" content="A free, open-source Instagram scheduler for one person. It runs on your own Cloudflare account on the free plan. Nothing goes out until you approve it.">
+  <link rel="canonical" href="https://tidepost.dev/">
+  <meta property="og:title" content="tidepost">
+  <meta property="og:description" content="A free, open-source Instagram scheduler that runs on your own Cloudflare account.">
+  <meta property="og:image" content="https://tidepost.dev/shots/editor.jpg">
+  <meta property="og:url" content="https://tidepost.dev/">
+  <meta name="color-scheme" content="dark light">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <header class="top wrap">
+    <a class="mark" href="/">tidepost</a>
+    <nav>
+      <a href="#cost">Cost</a>
+      <a href="#setup">Set up</a>
+      <a href="https://github.com/trebeljahr/tidepost">Source</a>
+    </nav>
+  </header>
+
+  <main>
+    <section class="hero wrap">
+      <h1>Schedule your Instagram posts from your own Cloudflare account.</h1>
+      <p class="lede">tidepost is a scheduler for one person and one Instagram account. You deploy it to your own Cloudflare account, on the free plan. Your photos and your Instagram token stay there, and nothing goes out until you approve it.</p>
+      <div class="actions">
+        <a class="deploy" href="https://deploy.workers.cloudflare.com/?url=https://github.com/trebeljahr/tidepost">Deploy to Cloudflare</a>
+        <a class="quiet" href="https://github.com/trebeljahr/tidepost">Read the source on GitHub</a>
+      </div>
+    </section>
+
+    <figure class="shot wide">
+      <img src="/shots/editor.jpg" width="1600" height="1431" alt="The tidepost editor: five photos of a carousel in order, the caption with its character count, the date, and on the right the post as it will look in the feed and on the profile grid.">
+      <figcaption>The editor. On the right: the post as it will look in the feed, and where it lands on your profile.</figcaption>
+    </figure>
+
+    <section class="wrap prose">
+      <h2>Why it exists</h2>
+      <p>Free plans of hosted schedulers cap your queue, often at 10 posts. The scheduler inside the Instagram app plans 30 days ahead at most. Paid plans cost a few dollars a month, and a company holds your photos and your login.</p>
+      <p>tidepost has no queue cap and no date limit. It costs nothing because it runs on Cloudflare's free plan, in an account that belongs to you. There is no tidepost company in the middle.</p>
+    </section>
+
+    <section class="wrap prose">
+      <h2>See the post before anybody else does</h2>
+      <p>Before you approve a post, tidepost shows it the way it will look in the feed. It also shows where it lands on your profile grid, between your real posts.</p>
+    </section>
+
+    <div class="pair wrap-wide">
+      <figure class="shot">
+        <img src="/shots/calendar.jpg" width="1600" height="1075" alt="The month calendar with four posts on their days, each with a thumbnail and a time.">
+        <figcaption>The calendar. Every planned post on its day.</figcaption>
+      </figure>
+      <figure class="shot">
+        <img src="/shots/grid.jpg" width="1600" height="1075" alt="The grid view: planned posts on top of the profile grid in posting order.">
+        <figcaption>The grid. Planned posts sit on top, in the order they go out.</figcaption>
+      </figure>
+    </div>
+
+    <section class="wrap prose">
+      <ul class="facts">
+        <li><strong>Carousels of up to 20 photos.</strong> Crop each one to 4:5, 1:1 or 1.91:1 in your browser, reorder them and add alt text.</li>
+        <li><strong>A queue and a month calendar</strong> of everything that is scheduled, drafted, published or failed.</li>
+        <li><strong>Nothing goes out until you approve it.</strong> An edit after approval removes the approval, so you never publish a version you did not see.</li>
+        <li><strong>A warning for repeats.</strong> tidepost tells you when a photo looks like one you already queued or posted.</li>
+        <li><strong>Instagram's limits, counted as you type:</strong> 2,200 characters, 30 hashtags and 20 @mentions. Approval stays blocked past them.</li>
+        <li><strong>No surprise posts.</strong> A post that is more than 6 hours late goes back to "needs approval" instead of going out at an odd time.</li>
+      </ul>
+    </section>
+
+    <section class="wrap prose">
+      <h2>What it does not do</h2>
+      <p>tidepost posts photos to your feed: single photos and carousels. It does not post Reels, Stories or video. One deploy serves one person and one Instagram account. There are no team seats and no sign-up page.</p>
+      <p>Your Instagram account must be a public professional account (Creator or Business). And you create a small Meta app of your own, because every self-hosted scheduler needs one. The steps are below.</p>
+    </section>
+
+    <section class="wrap prose" id="cost">
+      <h2>What it costs</h2>
+      <p>Nothing on Cloudflare's free plan, and Cloudflare asks for no card. A busy month, 60 posts with 300 photos, uses:</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Free-plan limit</th><th>tidepost's use</th></tr></thead>
+          <tbody>
+            <tr><td>Workers: 100,000 requests a day</td><td>about 1,500 (one publisher run a minute plus your own clicks)</td></tr>
+            <tr><td>Cron Triggers: 5 per account</td><td>1</td></tr>
+            <tr><td>D1: 5 million rows read, 100,000 written a day</td><td>a few thousand</td></tr>
+            <tr><td>KV: 1,000 writes a day, 1 GB</td><td>about 20 writes per post. Photos are deleted right after they are published.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>If you hit a free limit, Cloudflare pauses that part until midnight UTC. Nothing is billed. tidepost tries again on its next run.</p>
+    </section>
+
+    <section class="wrap prose" id="setup">
+      <h2>Set it up</h2>
+
+      <h3>1. Deploy</h3>
+      <p>Click <strong>Deploy to Cloudflare</strong>. Cloudflare copies the repository to your GitHub account, creates the database and the photo store, and deploys tidepost.</p>
+      <p>The form asks for one secret, <code>SETUP_CODE</code>. Pick a long phrase of at least 12 characters and keep a copy. You type it once, on your first visit.</p>
+
+      <h3>2. Sign in</h3>
+      <p>Open the address Cloudflare shows after the deploy. Type your setup code, and your device creates a passkey. From then on you sign in with the passkey. A passkey synced by your password manager works on your other devices too.</p>
+
+      <h3>3. Connect Instagram</h3>
+      <p>You create your own small Meta app. It posts only to your own account, so Meta does not need to review it. The same steps are inside tidepost, under Settings.</p>
+      <ol class="steps">
+        <li><strong>Make your account professional.</strong> In the Instagram app: Settings → Account type and tools → Switch to professional account. You need no Facebook Page.</li>
+        <li><strong>Create a Meta developer account</strong> at <a href="https://developers.facebook.com/">developers.facebook.com</a>.</li>
+        <li><strong>Create an app.</strong> My Apps → Create app. Pick the use case "Manage messaging &amp; content on Instagram". If it is missing, pick "Other", then the app type "Business".</li>
+        <li><strong>Open "API setup with Instagram login".</strong></li>
+        <li><strong>Add your account.</strong> Under "Generate access tokens", click Add account and log in to Instagram. Accept the tester invite if Instagram shows one.</li>
+        <li><strong>Generate a token</strong> and copy it.</li>
+        <li><strong>Paste it into tidepost</strong> under Settings → Instagram.</li>
+      </ol>
+      <p>Skip the rest of Meta's page. Webhooks, business login and app review are not needed to post to your own account. The token lasts 60 days, and tidepost renews it every day.</p>
+    </section>
+
+    <section class="wrap prose" id="privacy">
+      <h2>Privacy</h2>
+      <p>Your tidepost talks to two places only: Instagram's API, and Instagram's image servers for your grid preview. It has no analytics, no telemetry and no update check. Photos stay in your own Cloudflare storage until they are published. Then tidepost deletes them.</p>
+      <p>This page is static HTML. It sets no cookies and loads no scripts.</p>
+    </section>
+
+    <section class="wrap prose" id="source">
+      <h2>Source and license</h2>
+      <p>tidepost is free software under the <a href="https://github.com/trebeljahr/tidepost/blob/main/LICENSE">AGPL-3.0-or-later</a>. You can use it, change it and host it yourself. If you run a changed version for other people over a network, you must offer them its source code.</p>
+      <p><a href="https://github.com/trebeljahr/tidepost">github.com/trebeljahr/tidepost</a></p>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <p>Made by <a href="https://ricos.site/projects">Rico Trebeljahr</a>.</p>
+    <p class="small">The screenshots show plates from Pierre-Joseph Redouté's <i>Les Liliacées</i> (1802–1816), which are in the public domain.</p>
+  </footer>
+</body>
+</html>

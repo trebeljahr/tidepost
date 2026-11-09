@@ -18,7 +18,9 @@
     "db:migrate": "wrangler d1 migrations apply DB --remote",
     "db:migrate:local": "wrangler d1 migrations apply DB --local",
     "preview": "pnpm run build && wrangler d1 migrations apply DB --local && wrangler dev",
-    "deploy": "pnpm run build && node scripts/deploy.mjs"
+    "deploy": "pnpm run build && node scripts/deploy.mjs",
+    "site:preview": "wrangler dev --config site/wrangler.jsonc",
+    "site:deploy": "node scripts/deploy-site.mjs"
   },
   "devDependencies": {
     "@types/node": "^25.8.0",

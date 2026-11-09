@@ -9,6 +9,7 @@ Self-hosted Instagram scheduler that runs on your own Cloudflare account.
 - **Frontend host:** `packages/client` — Next.js static export (`packages/client/out`) that renders `TidepostApp`.
 - **Shared:** `packages/shared` — Instagram limits used by UI and Worker (`src/limits.ts`).
 - **Scripts:** `scripts/deploy.mjs` (deploy, then remote D1 migrations; optional custom domain from `TIDEPOST_DOMAIN` / `.deploy.env`), `scripts/write-version-json.mjs` (build info for the stale-tab check).
+- **Project page:** `site/` — static HTML/CSS for tidepost.dev, its own assets-only Worker (`site/wrangler.jsonc`), deployed apart from the app by `pnpm run site:deploy` (`SITE_DOMAIN` in `.deploy.env`). No scripts, no cookies, no third-party requests (CSP enforces it). Copy follows the vault's copywriting rules; screenshots come from a local seeded app.
 
 The repo started from a `hatchkit` scaffold (`.hatchkit.json`); everything that is not Cloudflare-only has been removed.
 

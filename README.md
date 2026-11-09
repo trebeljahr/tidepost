@@ -132,6 +132,7 @@ Layout:
 - `packages/ui`: the React UI as a package, so other apps can host it (`TidepostApp`, `setApiBase`)
 - `packages/client`: the static Next.js page that hosts the UI
 - `packages/shared`: Instagram limits shared by UI and Worker
+- `site`: the public project page (static HTML, deployed on its own with `pnpm run site:deploy`; `SITE_DOMAIN` in `.deploy.env` sets its domain). Self-hosters do not need it.
 
 ## License
 
