@@ -79,4 +79,13 @@ describe("graph client", () => {
     );
     expect(err ?? "").not.toMatch(/Illegal invocation/);
   });
+
+  it("also when the caller passes the global fetch in", async () => {
+    const { Graph } = await import("../src/graph");
+    const err = await new Graph("token-abcdefghijklmnopqrstuvwxyz", "http://127.0.0.1:9/v27.0", fetch).me().then(
+      () => null,
+      (e: unknown) => String(e),
+    );
+    expect(err ?? "").not.toMatch(/Illegal invocation/);
+  });
 });

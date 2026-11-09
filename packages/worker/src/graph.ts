@@ -23,6 +23,12 @@ export class Graph {
     private fetcher: FetchLike = (input, init) => fetch(input, init),
   ) {}
 
+  /** Callers may hand in the global fetch itself; call it detached so `this` is not the Graph. */
+  private fetchUnbound(input: string, init?: RequestInit): Promise<Response> {
+    const f = this.fetcher;
+    return f(input, init);
+  }
+
   async call<T = Record<string, unknown>>(method: "GET" | "POST", path: string, params: Record<string, string | undefined> = {}): Promise<T> {
     const clean = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== "")) as Record<string, string>;
     let url = `${this.base.replace(/\/$/, "")}/${path.replace(/^\//, "")}`;
@@ -37,7 +43,7 @@ export class Graph {
     this.calls++;
     let res: Response;
     try {
-      res = await this.fetcher(url, init);
+      res = await this.fetchUnbound(url, init);
     } catch (e) {
       throw new GraphError(redact(`${what}: network error: ${String(e)}`, [this.token]), true);
     }
@@ -126,7 +132,7 @@ export class Graph {
     this.calls++;
     let res: Response;
     try {
-      res = await this.fetcher(url, { method: "GET" });
+      res = await this.fetchUnbound(url, { method: "GET" });
     } catch (e) {
       throw new GraphError(redact(`token refresh: network error: ${String(e)}`, [this.token]), true);
     }
