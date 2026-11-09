@@ -27,6 +27,8 @@ export interface PatchBody {
   order?: string[];
   alt?: Record<string, string>;
   clearSuggestion?: boolean;
+  /** Item ids whose alt-text suggestion is dismissed. */
+  dismissAlt?: string[];
 }
 
 export type Op =
@@ -254,8 +256,12 @@ function applyPatch(post: Post, body: PatchBody, resolve: (id: string) => string
     const alt = body.alt;
     next.items = next.items.map((it) => {
       const text = alt[it.id] ?? Object.entries(alt).find(([k]) => resolve(k) === it.id)?.[1];
-      return text === undefined ? it : { ...it, altText: text };
+      return text === undefined ? it : { ...it, altText: text, altSuggestion: it.altSuggestion === text ? null : it.altSuggestion };
     });
+  }
+  if (body.dismissAlt?.length) {
+    const gone = new Set(body.dismissAlt.map(resolve));
+    next.items = next.items.map((it) => (gone.has(it.id) ? { ...it, altSuggestion: null } : it));
   }
   if (body.order) {
     const order = body.order.map(resolve);

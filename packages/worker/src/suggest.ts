@@ -9,6 +9,7 @@ import { type SuggestMode, SUGGEST_SYSTEM, cleanSuggestion, isSuggestMode, parse
 import { type Principal, SCOPES, type Scope, authenticate, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { signedMediaUrl } from "./media";
+import { getSetting, setSetting } from "./settings";
 import { HttpError, json, newId, nowSec, randomToken, readJson, sha256 } from "./util";
 
 export const PAIR_TTL_S = 600;
@@ -20,6 +21,10 @@ export const MAX_WAIT_S = 25;
 const POLL_EVERY_MS = 2000;
 /** A taken request without a result after this long counts as lost. */
 export const WORK_TIMEOUT_S = 300;
+/** Automatic requests wait this long after the latest photo, so a batch of uploads makes one request. */
+export const AUTO_SETTLE_S = 8;
+/** Settings key: "1" when the Worker asks paired helpers on its own once a draft gets photos. Off by default. */
+export const AUTO_SUGGEST_KEY = "auto_suggest";
 
 // No 0/O, 1/I/L: the person reads this code off a terminal and types it.
 /** What the person sees on the Allow page, in plain words. */
@@ -56,6 +61,8 @@ interface RequestDb {
   created_at: number;
   claimed_at: number | null;
   finished_at: number | null;
+  not_before: number;
+  auto: number;
 }
 
 const presentRequest = (r: RequestDb) => ({
@@ -70,6 +77,73 @@ const presentRequest = (r: RequestDb) => ({
   finishedAt: r.finished_at,
 });
 
+/** Paired helpers, online or not. */
+async function helpersPaired(env: Env): Promise<number> {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM api_tokens WHERE (' ' || scopes || ' ') LIKE '% suggest %'").first<{ n: number }>();
+  return row?.n ?? 0;
+}
+
+export async function autoSuggestOn(env: Env): Promise<boolean> {
+  return (await getSetting(env, AUTO_SUGGEST_KEY)) === "1";
+}
+
+/** The kind of answer a request asks for: alt text, or a caption (a review or a draft). */
+const kindOf = (mode: string): "alt" | "caption" => (mode === "alt" ? "alt" : "caption");
+
+/**
+ * A draft got a photo: when automatic suggestions are on and a helper is paired, queue (or push
+ * back) one alt-text request and, for a post that never had a caption suggestion, one caption
+ * request. Results land where a Suggest tap's would: nothing is applied.
+ */
+export async function scheduleAutoSuggest(env: Env, postId: string, now: number): Promise<void> {
+  if (!(await autoSuggestOn(env)) || !(await helpersPaired(env))) return;
+  const post = await env.DB.prepare("SELECT status, caption, suggestion, last_suggestion FROM posts WHERE id = ?")
+    .bind(postId)
+    .first<{ status: string; caption: string; suggestion: string | null; last_suggestion: string | null }>();
+  if (!post || post.status !== "draft") return;
+  const { results: open } = await env.DB.prepare("SELECT id, mode, status, auto FROM suggest_requests WHERE post_id = ? AND status IN ('queued','working')")
+    .bind(postId)
+    .all<{ id: string; mode: string; status: string; auto: number }>();
+  // The person tapped Suggest and is waiting for that answer: leave it alone.
+  if (open.some((r) => !r.auto)) return;
+  const missingAlt = await env.DB.prepare("SELECT COUNT(*) AS n FROM items WHERE post_id = ? AND kv_key IS NOT NULL AND alt_text = '' AND alt_suggestion IS NULL")
+    .bind(postId)
+    .first<{ n: number }>();
+  const want = {
+    alt: (missingAlt?.n ?? 0) > 0,
+    caption: post.suggestion === null && post.last_suggestion === null,
+  };
+  const at = now + AUTO_SETTLE_S;
+  const stmts: D1PreparedStatement[] = [];
+  for (const kind of ["alt", "caption"] as const) {
+    const queued = open.find((r) => r.status === "queued" && kindOf(r.mode) === kind);
+    if (queued) {
+      stmts.push(env.DB.prepare("UPDATE suggest_requests SET not_before = ? WHERE id = ?").bind(at, queued.id));
+      continue;
+    }
+    // A caption being written already sees every photo the helper downloaded; a new photo needs its own alt text.
+    if (!want[kind] || (kind === "caption" && open.some((r) => kindOf(r.mode) === "caption"))) continue;
+    const mode: SuggestMode = kind === "alt" ? "alt" : post.caption.trim() ? "review" : "draft";
+    stmts.push(
+      env.DB.prepare("INSERT INTO suggest_requests (id, post_id, mode, note, caption, created_at, not_before, auto) VALUES (?, ?, ?, '', NULL, ?, ?, 1)").bind(newId(), postId, mode, now, at),
+    );
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+}
+
+/** Open requests per post, for the editor's "suggesting…" line. */
+export async function openSuggestions(env: Env, ids: string[]): Promise<Map<string, { mode: SuggestMode; status: "queued" | "working" }[]>> {
+  const map = new Map<string, { mode: SuggestMode; status: "queued" | "working" }[]>();
+  if (!ids.length) return map;
+  const { results } = await env.DB.prepare(
+    `SELECT post_id, mode, status FROM suggest_requests WHERE status IN ('queued','working') AND post_id IN (${ids.map(() => "?").join(",")}) ORDER BY created_at`,
+  )
+    .bind(...ids)
+    .all<{ post_id: string; mode: SuggestMode; status: "queued" | "working" }>();
+  for (const r of results) map.set(r.post_id, [...(map.get(r.post_id) ?? []), { mode: r.mode, status: r.status }]);
+  return map;
+}
+
 async function helpersOnline(env: Env, now: number): Promise<number> {
   const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM api_tokens WHERE (' ' || scopes || ' ') LIKE '% suggest %' AND last_used_at >= ?")
     .bind(now - ONLINE_S)
@@ -78,8 +152,17 @@ async function helpersOnline(env: Env, now: number): Promise<number> {
 }
 
 /** Turn a queued row into the job a helper runs: prompt, answer schema and photo links. */
-async function job(env: Env, origin: string, r: RequestDb, now: number) {
-  const post = await env.DB.prepare("SELECT caption FROM posts WHERE id = ?").bind(r.post_id).first<{ caption: string }>();
+async function job(env: Env, origin: string, claimed: RequestDb, now: number) {
+  const post = await env.DB.prepare("SELECT caption FROM posts WHERE id = ?").bind(claimed.post_id).first<{ caption: string }>();
+  let r = claimed;
+  // An automatic caption request reviews the caption written by now, or drafts one when there is none.
+  if (r.auto && r.mode !== "alt") {
+    const mode: SuggestMode = post?.caption.trim() ? "review" : "draft";
+    if (mode !== r.mode) {
+      await env.DB.prepare("UPDATE suggest_requests SET mode = ? WHERE id = ?").bind(mode, r.id).run();
+      r = { ...r, mode };
+    }
+  }
   const { results: items } = await env.DB.prepare("SELECT id, alt_text FROM items WHERE post_id = ? AND kv_key IS NOT NULL ORDER BY position")
     .bind(r.post_id)
     .all<{ id: string; alt_text: string }>();
@@ -99,9 +182,9 @@ async function job(env: Env, origin: string, r: RequestDb, now: number) {
 
 async function claimNext(env: Env, helperId: string, now: number): Promise<RequestDb | null> {
   return env.DB.prepare(
-    "UPDATE suggest_requests SET status = 'working', helper_id = ?, claimed_at = ? WHERE id = (SELECT id FROM suggest_requests WHERE status = 'queued' ORDER BY created_at LIMIT 1) AND status = 'queued' RETURNING *",
+    "UPDATE suggest_requests SET status = 'working', helper_id = ?, claimed_at = ? WHERE id = (SELECT id FROM suggest_requests WHERE status = 'queued' AND not_before <= ? ORDER BY created_at LIMIT 1) AND status = 'queued' RETURNING *",
   )
-    .bind(helperId, now)
+    .bind(helperId, now, now)
     .first<RequestDb>();
 }
 
@@ -209,6 +292,17 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
     return json({ helpers: results.map((h) => ({ ...h, online: (h.last_used_at ?? 0) >= now - ONLINE_S })), now });
   }
 
+  // Automatic suggestions: one switch for the whole instance, because helpers are paired to it.
+  if (path === "/api/suggest/auto" && (m === "GET" || m === "PUT")) {
+    requireScope(p, "approve");
+    if (m === "PUT") {
+      const { on } = await readJson<{ on?: unknown }>(req);
+      if (typeof on !== "boolean") throw new HttpError(400, "on must be true or false.");
+      await setSetting(env, AUTO_SUGGEST_KEY, on ? "1" : "0");
+    }
+    return json({ on: await autoSuggestOn(env), helpers: await helpersPaired(env), helpersOnline: await helpersOnline(env, now) });
+  }
+
   const ps = path.match(/^\/api\/posts\/([\w-]+)\/suggest$/);
   if (ps && m === "POST") {
     requireScope(p, "approve");
@@ -288,6 +382,7 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
       const current = await env.DB.prepare("SELECT caption FROM posts WHERE id = ?").bind(row.post_id).first<{ caption: string }>();
       // A caption only ever becomes a suggestion; the caption itself is untouched. A review that
       // changes nothing leaves no suggestion behind, so the person's own words are never marked as AI text.
+      for (const [itemId, text] of Object.entries(result.alt ?? {})) stmts.push(env.DB.prepare("UPDATE items SET alt_suggestion = ? WHERE id = ? AND post_id = ?").bind(text, itemId, row.post_id));
       if (result.caption && !sameCaption(result.caption, row.caption ?? current?.caption)) stmts.push(env.DB.prepare("UPDATE posts SET suggestion = ?, last_suggestion = ?, updated_at = ? WHERE id = ?").bind(result.caption, result.caption, now, row.post_id));
       await env.DB.batch(stmts);
       return json({ ok: true });

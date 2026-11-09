@@ -10,7 +10,7 @@ import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
 import { FeedPreview, ProfileGrid } from "./preview";
-import { AltSuggestion, SuggestBar, SuggestionView } from "./suggest";
+import { AltSuggestion, SuggestBar, SuggestingLine, SuggestionView } from "./suggest";
 import { toast } from "sonner";
 import { showError, showWarning } from "../lib/toast";
 import { Card, Chip, Notice, btn, btnDanger, btnPrimary, iconBtn, input } from "./ui";
@@ -486,22 +486,26 @@ export function Editor({
   // When queued changes reach the server, show the server's copy, but keep text being typed.
   const live = useRef({ post, caption, when });
   live.current = { post, caption, when };
-  useEffect(
-    () =>
-      onSynced(() => {
-        if (isLocalId(id)) return; // the app moves the link to the server id
-        loadPost(id).then(
-          (p) => {
-            const { post: was, caption: text, when: at } = live.current;
-            setPost(p);
-            if (!was || text === was.caption) setCaption(p.caption);
-            if (!was || fromLocalInput(at) === was.scheduledAt) setWhen(toLocalInput(p.scheduledAt));
-          },
-          () => undefined,
-        );
-      }),
-    [id],
-  );
+  const refresh = useCallback(() => {
+    if (isLocalId(id)) return; // the app moves the link to the server id
+    loadPost(id).then(
+      (p) => {
+        const { post: was, caption: text, when: at } = live.current;
+        setPost(p);
+        if (!was || text === was.caption) setCaption(p.caption);
+        if (!was || fromLocalInput(at) === was.scheduledAt) setWhen(toLocalInput(p.scheduledAt));
+      },
+      () => undefined,
+    );
+  }, [id]);
+  useEffect(() => onSynced(refresh), [refresh]);
+  // A helper is working on suggestions for this post: look again until they are in.
+  const suggesting = (post?.suggesting?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!suggesting) return;
+    const t = setInterval(refresh, 3000);
+    return () => clearInterval(t);
+  }, [suggesting, refresh]);
   const sync = useSync();
 
   if (!post) return <p className="p-6 text-sm text-zinc-400">{error ?? "Loading…"}</p>;
@@ -516,6 +520,11 @@ export function Editor({
   const stats = captionStats(caption);
   const dirty = caption !== post.caption || fromLocalInput(when) !== post.scheduledAt;
   const unedited = sameCaption(caption, post.lastSuggestion);
+  /** The alt-text proposal for a photo: from a Suggest tap in this tab, or the one kept on the server. */
+  const altFor = (it: Item): string | undefined => {
+    const text = altSuggest[it.id] ?? it.altSuggestion ?? undefined;
+    return text && text !== it.altText ? text : undefined;
+  };
   const dropAlt = (itemId: string) =>
     setAltSuggest((a) => {
       const { [itemId]: _gone, ...rest } = a;
@@ -613,15 +622,18 @@ export function Editor({
                       disabled={!editable}
                       onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
                     />
-                    {editable && altSuggest[it.id] !== undefined && (
+                    {editable && altFor(it) !== undefined && (
                       <AltSuggestion
-                        text={altSuggest[it.id] ?? ""}
+                        text={altFor(it) ?? ""}
                         onUse={() => {
-                          const text = altSuggest[it.id] ?? "";
+                          const text = altFor(it) ?? "";
                           dropAlt(it.id);
                           void patch({ alt: { [it.id]: text } });
                         }}
-                        onDismiss={() => dropAlt(it.id)}
+                        onDismiss={() => {
+                          dropAlt(it.id);
+                          if (it.altSuggestion) void patch({ dismissAlt: [it.id] });
+                        }}
                       />
                     )}
                     <p className="mt-1 text-xs text-zinc-500">
@@ -668,7 +680,19 @@ export function Editor({
             <Counter value={stats.mentions} max={MAX_MENTIONS} label="@" />
           </div>
           <textarea className={cn(input, "min-h-40 font-[inherit]")} value={caption} disabled={!editable} onChange={(e) => setCaption(e.target.value)} placeholder="Write your caption." />
-          {editable && <SuggestionView post={post} caption={caption} onTake={() => setCaption(post.suggestion ?? "")} onDismiss={() => patch({ clearSuggestion: true })} />}
+          {editable && post.suggesting && post.suggesting.length > 0 && <SuggestingLine requests={post.suggesting} />}
+          {editable && (
+            <SuggestionView
+              post={post}
+              caption={caption}
+              onTake={() => {
+                const text = post.suggestion ?? "";
+                setCaption(text);
+                void patch({ caption: text });
+              }}
+              onDismiss={() => patch({ clearSuggestion: true })}
+            />
+          )}
           {editable && canAct && <SuggestBar post={post} caption={caption} onPost={(p) => setPost(p)} onAlt={(alt) => setAltSuggest((a) => ({ ...a, ...alt }))} />}
           {editable && !canAct && <p className="mt-2 text-xs text-zinc-500">Suggestions need a connection, with this post's changes synced.</p>}
         </Card>

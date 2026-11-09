@@ -11,6 +11,8 @@ export interface Item {
   original: { type: string; bytes: number } | null;
   /** Where the crop box sits along the original's long side, 0..1. */
   cropOffset: number | null;
+  /** Alt text a helper proposed, shown next to the input until used or dismissed (older Workers leave it out). */
+  altSuggestion?: string | null;
 }
 
 export type Status = "draft" | "approved" | "publishing" | "published" | "failed" | "needs_approval";
@@ -33,6 +35,8 @@ export interface Post {
   updatedAt: number;
   publishedAt: number | null;
   items: Item[];
+  /** Suggestion requests no helper has answered yet: queued (waiting for a helper) or working (older Workers leave it out). */
+  suggesting?: { mode: string; status: "queued" | "working" }[];
   problems: string[];
 }
 

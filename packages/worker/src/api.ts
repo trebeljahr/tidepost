@@ -8,6 +8,7 @@ import { photoResponse } from "./media";
 import { deletePhotos, resetForRetry } from "./publisher";
 import { getAccount, getSetting, setSetting } from "./settings";
 import { assertPostRoom, assertRoom, photoMeta, storageUse } from "./storage";
+import { openSuggestions, scheduleAutoSuggest } from "./suggest";
 import { HttpError, json, newId, nowSec, readJson } from "./util";
 
 interface PostDb {
@@ -42,7 +43,10 @@ interface ItemDb {
   original_type: string | null;
   original_bytes: number | null;
   crop_offset: number | null;
+  alt_suggestion: string | null;
 }
+
+type Open = { mode: string; status: "queued" | "working" }[];
 
 const EDITABLE = new Set(["draft", "approved", "failed", "needs_approval"]);
 
@@ -56,7 +60,7 @@ async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> 
   const map = new Map<string, ItemDb[]>();
   if (!ids.length) return map;
   const { results } = await env.DB.prepare(
-    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
+    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, alt_suggestion FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
   )
     .bind(...ids)
     .all<ItemDb>();
@@ -68,7 +72,7 @@ async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> 
   return map;
 }
 
-function present(p: PostDb, items: ItemDb[]) {
+function present(p: PostDb, items: ItemDb[], open: Open = []) {
   return {
     id: p.id,
     status: p.status,
@@ -96,14 +100,17 @@ function present(p: PostDb, items: ItemDb[]) {
       hasPhoto: !!i.kv_key,
       original: i.original_key ? { type: i.original_type ?? "image/jpeg", bytes: i.original_bytes ?? 0 } : null,
       cropOffset: i.crop_offset,
+      altSuggestion: i.alt_suggestion,
     })),
+    /** Suggestion requests a helper has not answered yet: queued (waiting for a helper) or working. */
+    suggesting: open,
     problems: postProblems(p.caption, items),
   };
 }
 
 async function postResponse(env: Env, id: string): Promise<Response> {
   const p = await loadPost(env, id);
-  return json(present(p, (await itemsOf(env, [id])).get(id) ?? []));
+  return json(present(p, (await itemsOf(env, [id])).get(id) ?? [], (await openSuggestions(env, [id])).get(id)));
 }
 
 /** Read width and height from a baseline or progressive JPEG's SOF marker. */
@@ -185,8 +192,9 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
   if (path === "/api/posts" && m === "GET") {
     requireScope(principal, "read");
     const { results } = await env.DB.prepare("SELECT * FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 500").all<PostDb>();
-    const items = await itemsOf(env, results.map((r) => r.id));
-    return json({ posts: results.map((p) => present(p, items.get(p.id) ?? [])) });
+    const ids = results.map((r) => r.id);
+    const [items, open] = await Promise.all([itemsOf(env, ids), openSuggestions(env, ids)]);
+    return json({ posts: results.map((p) => present(p, items.get(p.id) ?? [], open.get(p.id))) });
   }
 
   if (path === "/api/posts" && m === "POST") {
@@ -394,6 +402,7 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
     order?: string[];
     alt?: Record<string, string>;
     clearSuggestion?: boolean;
+    dismissAlt?: unknown;
     ifVersion?: number;
   }>(req);
   assertVersion(p, body.ifVersion);
@@ -415,14 +424,21 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
   }
   if (body.alt && typeof body.alt === "object") {
     for (const [itemId, text] of Object.entries(body.alt)) {
-      stmts.push(env.DB.prepare("UPDATE items SET alt_text = ? WHERE id = ? AND post_id = ?").bind(String(text).slice(0, MAX_ALT), itemId, id));
+      const value = String(text).slice(0, MAX_ALT);
+      // Taking the suggestion uses it up; other text leaves it standing next to the input.
+      stmts.push(
+        env.DB.prepare("UPDATE items SET alt_text = ?, alt_suggestion = CASE WHEN alt_suggestion = ? THEN NULL ELSE alt_suggestion END WHERE id = ? AND post_id = ?").bind(value, value, itemId, id),
+      );
     }
   }
+  // Dismissing alt-text suggestions, like a caption suggestion, is not a content edit.
+  const dismissed = Array.isArray(body.dismissAlt) ? body.dismissAlt.filter((x): x is string => typeof x === "string") : [];
+  for (const itemId of dismissed) stmts.push(env.DB.prepare("UPDATE items SET alt_suggestion = NULL WHERE id = ? AND post_id = ?").bind(itemId, id));
   if (stmts.length) {
     await env.DB.batch(stmts);
     if (body.order) await renumber(env, id);
     // A suggestion dismissal alone is not a content edit.
-    const contentChanged = stmts.length > (body.clearSuggestion ? 1 : 0);
+    const contentChanged = stmts.length > (body.clearSuggestion ? 1 : 0) + dismissed.length;
     if (contentChanged) await bump(env, id, now);
   }
   return postResponse(env, id);
@@ -453,9 +469,10 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
     .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), now)
     .run();
   await bump(env, postId, now);
+  await scheduleAutoSuggest(env, postId, now);
   // The new photo's id: uploads run side by side, so the last item of the post may be another one.
   const p2 = await loadPost(env, postId);
-  return json({ ...present(p2, (await itemsOf(env, [postId])).get(postId) ?? []), addedItemId: id });
+  return json({ ...present(p2, (await itemsOf(env, [postId])).get(postId) ?? [], (await openSuggestions(env, [postId])).get(postId)), addedItemId: id });
 }
 
 interface ItemRow {

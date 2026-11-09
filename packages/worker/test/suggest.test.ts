@@ -2,7 +2,7 @@ import { env, exports } from "cloudflare:workers";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Env } from "../src/env";
 import { secretSetting } from "../src/settings";
-import { MAX_PENDING_PAIRINGS, cleanupSuggest, normalizeCode } from "../src/suggest";
+import { AUTO_SETTLE_S, MAX_PENDING_PAIRINGS, cleanupSuggest, normalizeCode } from "../src/suggest";
 import { hmac, nowSec, sha256 } from "../src/util";
 
 const E = env as unknown as Env;
@@ -43,6 +43,7 @@ async function pair(person: Who, name = "laptop"): Promise<string> {
 let person: Who;
 beforeEach(async () => {
   for (const t of ["suggest_requests", "pairings", "api_tokens", "items", "posts"]) await E.DB.prepare(`DELETE FROM ${t}`).run();
+  await E.DB.prepare("DELETE FROM settings WHERE key = 'auto_suggest'").run();
   person = { cookie: await sessionCookie() };
 });
 
@@ -198,7 +199,7 @@ describe("queue", () => {
     expect(res.status).toBe(200);
     const status = (await (await call(person, "GET", `/api/suggest/requests/${id}`)).json()) as { result: unknown };
     expect(status.result).toEqual({ alt: { "p1-i0": "Wet sand under a pink sky." } });
-    expect(await E.DB.prepare("SELECT alt_text FROM items WHERE id = 'p1-i0'").first()).toEqual({ alt_text: "" });
+    expect(await E.DB.prepare("SELECT alt_text, alt_suggestion FROM items WHERE id = 'p1-i0'").first()).toEqual({ alt_text: "", alt_suggestion: "Wet sand under a pink sky." });
     expect(await E.DB.prepare("SELECT suggestion FROM posts WHERE id = 'p1'").first()).toEqual({ suggestion: null });
   });
 
@@ -288,5 +289,126 @@ describe("cleanup", () => {
     expect(await E.DB.prepare("SELECT status FROM suggest_requests WHERE id = 'w'").first()).toEqual({ status: "failed" });
     expect(await E.DB.prepare("SELECT id FROM suggest_requests WHERE id = 'old'").first()).toBeNull();
     expect((await E.DB.prepare("SELECT COUNT(*) AS n FROM pairings").first<{ n: number }>())?.n).toBe(0);
+  });
+});
+
+/** Minimal JPEG header with an SOF0 segment. */
+const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x04, 0x00, 0x00, 0xff, 0xc0, 0x00, 0x11, 0x08, 1350 >> 8, 1350 & 255, 1080 >> 8, 1080 & 255, 0x03, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xff, 0xd9]);
+
+async function upload(who: Who, postId: string): Promise<Response> {
+  const headers: Record<string, string> = { "content-type": "image/jpeg" };
+  if (who && "cookie" in who) headers.cookie = who.cookie;
+  if (who && "token" in who) headers.authorization = `Bearer ${who.token}`;
+  return SELF.fetch(`${BASE}/api/posts/${postId}/items`, { method: "POST", headers, body: JPEG });
+}
+
+/** Let the settle time pass for every queued request. */
+const settle = () => E.DB.prepare("UPDATE suggest_requests SET not_before = 0").run();
+
+type Job = { id: string; mode: string; photos: { id: string }[] };
+type PostView = { caption: string; suggestion: string | null; items: { id: string; altText: string; altSuggestion: string | null }[]; suggesting: { mode: string; status: string }[]; version: number };
+
+describe("automatic suggestions", () => {
+  it("is off by default: photos queue nothing", async () => {
+    await call(person, "POST", "/api/posts", {}).then(async (r) => {
+      const { id } = (await r.json()) as { id: string };
+      await pair(person);
+      expect((await upload(person, id)).status).toBe(200);
+    });
+    expect((await E.DB.prepare("SELECT COUNT(*) AS n FROM suggest_requests").first<{ n: number }>())?.n).toBe(0);
+    expect(await (await call(person, "GET", "/api/suggest/auto")).json()).toMatchObject({ on: false, helpers: 1 });
+  });
+
+  it("only signed-in people and approve tokens turn it on; helpers cannot", async () => {
+    const helper = { token: await pair(person) };
+    expect((await call(helper, "PUT", "/api/suggest/auto", { on: true })).status).toBe(403);
+    expect((await call(person, "PUT", "/api/suggest/auto", { on: "yes" })).status).toBe(400);
+    expect(await (await call(person, "PUT", "/api/suggest/auto", { on: true })).json()).toMatchObject({ on: true });
+  });
+
+  it("queues nothing while no helper is paired", async () => {
+    await call(person, "PUT", "/api/suggest/auto", { on: true });
+    const { id } = (await (await call(person, "POST", "/api/posts", {})).json()) as { id: string };
+    await upload(person, id);
+    expect((await E.DB.prepare("SELECT COUNT(*) AS n FROM suggest_requests").first<{ n: number }>())?.n).toBe(0);
+  });
+
+  it("turns a batch of new photos into one alt-text and one caption request, shown as suggestions only", async () => {
+    const helper = { token: await pair(person) };
+    await call(person, "PUT", "/api/suggest/auto", { on: true });
+    const { id } = (await (await call(person, "POST", "/api/posts", {})).json()) as { id: string };
+    await upload(person, id);
+    await upload(person, id);
+    const after = (await (await upload(person, id)).json()) as PostView;
+    expect(after.suggesting).toEqual([
+      { mode: "alt", status: "queued" },
+      { mode: "draft", status: "queued" },
+    ]);
+
+    // Nothing is handed out until the uploads settle.
+    expect((await call(helper, "GET", "/api/suggest/next?wait=0")).status).toBe(204);
+    const row = await E.DB.prepare("SELECT MIN(not_before) AS t FROM suggest_requests").first<{ t: number }>();
+    expect(row!.t).toBeGreaterThanOrEqual(nowSec() + AUTO_SETTLE_S - 2);
+    await settle();
+
+    const alt = (await (await call(helper, "GET", "/api/suggest/next?wait=0")).json()) as Job;
+    expect(alt.mode).toBe("alt");
+    expect(alt.photos).toHaveLength(3);
+    // The caption was written while the helper worked on alt text: the caption request reviews it.
+    await call(person, "PATCH", `/api/posts/${id}`, { caption: "Low tide" });
+    const cap = (await (await call(helper, "GET", "/api/suggest/next?wait=0")).json()) as Job;
+    expect(cap.mode).toBe("review");
+
+    const ids = alt.photos.map((p) => p.id);
+    await call(helper, "POST", `/api/suggest/requests/${alt.id}/result`, { result: { alt: Object.fromEntries(ids.map((i, n) => [i, `Photo ${n + 1}`])) } });
+    await call(helper, "POST", `/api/suggest/requests/${cap.id}/result`, { result: { caption: "Low tide.", notes: [] } });
+
+    const post = (await (await call(person, "GET", `/api/posts/${id}`)).json()) as PostView;
+    expect(post.suggesting).toEqual([]);
+    expect(post.caption).toBe("Low tide");
+    expect(post.suggestion).toBe("Low tide.");
+    expect(post.items.map((i) => [i.altText, i.altSuggestion])).toEqual([
+      ["", "Photo 1"],
+      ["", "Photo 2"],
+      ["", "Photo 3"],
+    ]);
+
+    // One tap uses a suggestion; dismissing another is not an edit.
+    const used = (await (await call(person, "PATCH", `/api/posts/${id}`, { alt: { [ids[0]!]: "Photo 1" } })).json()) as PostView;
+    expect(used.items[0]).toMatchObject({ altText: "Photo 1", altSuggestion: null });
+    const dismissed = (await (await call(person, "PATCH", `/api/posts/${id}`, { dismissAlt: [ids[1]] })).json()) as PostView;
+    expect(dismissed.items[1]).toMatchObject({ altText: "", altSuggestion: null });
+    expect(dismissed.version).toBe(used.version);
+    // Typing other alt text keeps the suggestion next to the input.
+    const typed = (await (await call(person, "PATCH", `/api/posts/${id}`, { alt: { [ids[2]!]: "Mine" } })).json()) as PostView;
+    expect(typed.items[2]).toMatchObject({ altText: "Mine", altSuggestion: "Photo 3" });
+  });
+
+  it("works for drafts made by an API token, and skips the caption when the draft brought a suggestion", async () => {
+    await pair(person);
+    await call(person, "PUT", "/api/suggest/auto", { on: true });
+    const tok = await E.DB.prepare("INSERT INTO api_tokens (id, name, token_hash, scopes, created_at) VALUES ('t-d', 'agent', ?, 'read drafts', 0)").bind(await sha256("tp_drafts")).run();
+    expect(tok.success).toBe(true);
+    const agent = { token: "tp_drafts" };
+    const { id } = (await (await call(agent, "POST", "/api/posts", { suggestion: "From the agent" })).json()) as { id: string };
+    const post = (await (await upload(agent, id)).json()) as PostView;
+    expect(post.suggesting).toEqual([{ mode: "alt", status: "queued" }]);
+  });
+
+  it("does not ask again for a caption once one was suggested, nor step on a Suggest tap", async () => {
+    const helper = { token: await pair(person) };
+    await call(person, "PUT", "/api/suggest/auto", { on: true });
+    await seedPost("p2", "");
+    await E.DB.prepare("UPDATE posts SET last_suggestion = 'old' WHERE id = 'p2'").run();
+    await E.DB.prepare("UPDATE items SET alt_text = 'set' WHERE post_id = 'p2'").run();
+    const one = (await (await upload(person, "p2")).json()) as PostView;
+    expect(one.suggesting).toEqual([{ mode: "alt", status: "queued" }]);
+
+    // A person's tap replaces the automatic request and further photos leave it alone.
+    await call(person, "POST", "/api/posts/p2/suggest", { mode: "draft" });
+    const two = (await (await upload(person, "p2")).json()) as PostView;
+    expect(two.suggesting).toEqual([{ mode: "draft", status: "queued" }]);
+    const job = (await (await call(helper, "GET", "/api/suggest/next?wait=0")).json()) as Job;
+    expect(job.mode).toBe("draft");
   });
 });

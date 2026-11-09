@@ -133,14 +133,26 @@ export function SuggestionView({ post, caption, onTake, onDismiss }: { post: Pos
         )}
       </p>
       <div className="mt-2 flex gap-2">
-        <button className={btn} onClick={onTake}>
-          Put into the editor
+        <button className={btnPrimary} onClick={onTake}>
+          Use this caption
         </button>
         <button className={btn} onClick={onDismiss}>
           Dismiss
         </button>
       </div>
     </div>
+  );
+}
+
+/** "Suggesting…" while a paired helper has requests for this post that it has not answered yet. */
+export function SuggestingLine({ requests }: { requests: { mode: string; status: "queued" | "working" }[] }): ReactNode {
+  const what = [...new Set(requests.map((r) => (r.mode === "alt" ? "alt text" : "a caption")))].join(" and ");
+  const working = requests.some((r) => r.status === "working");
+  return (
+    <p className="mt-3 flex items-center gap-2 text-xs text-sky-300" role="status">
+      <span className="h-2 w-2 flex-none animate-pulse rounded-full bg-sky-400" />
+      {working ? `Suggesting ${what}…` : `Waiting for the paired helper to suggest ${what}…`}
+    </p>
   );
 }
 
@@ -296,6 +308,48 @@ function HelperOption({ pairCode }: { pairCode?: string }): ReactNode {
   );
 }
 
+/**
+ * The instance-wide switch: when a draft gets photos, the Worker asks a paired helper for alt text
+ * and a caption on its own. Off by default. Saved on the server, since helpers are paired to it.
+ */
+function AutoSuggestOption(): ReactNode {
+  const [auto, setAuto] = useState<{ on: boolean; helpers: number; helpersOnline: number } | null>(null);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    api<{ on: boolean; helpers: number; helpersOnline: number }>("/api/suggest/auto").then(setAuto, () => setAuto(null));
+  }, []);
+  if (!auto) return null;
+  return (
+    <div className="mt-3 rounded-md border border-zinc-800 p-3">
+      <label className="flex cursor-pointer items-start gap-2">
+        <input
+          type="checkbox"
+          className="mt-0.5"
+          checked={auto.on}
+          disabled={saving}
+          onChange={async (e) => {
+            setSaving(true);
+            try {
+              setAuto(await api("/api/suggest/auto", { method: "PUT", json: { on: e.target.checked } }));
+            } catch (err) {
+              showError(err, "Saving");
+            } finally {
+              setSaving(false);
+            }
+          }}
+        />
+        <span>
+          <span className="block text-sm text-zinc-100">Suggest on new photos</span>
+          <span className="block text-xs text-zinc-500">
+            When a draft gets photos, a paired helper writes alt text, and a caption if the draft has none, without a Suggest tap. You still see each suggestion first and take it with one tap. This applies to every device.
+            {auto.helpers === 0 && " No helper is paired yet."}
+          </span>
+        </span>
+      </label>
+    </div>
+  );
+}
+
 const OPTIONS: { id: ProviderId; title: string; detail: string }[] = [
   { id: "off", title: "Off", detail: "No suggestions. Nothing is sent anywhere." },
   { id: "anthropic", title: "Your Anthropic API key", detail: "This browser sends the caption and photos straight to Anthropic. Billed to your Anthropic account." },
@@ -371,6 +425,7 @@ export function AiSettings({ pairCode }: { pairCode?: string }): ReactNode {
           </div>
         ))}
       </div>
+      <AutoSuggestOption />
       {(cfg.anthropicKey || cfg.provider !== "off") && (
         <button className="mt-3 text-xs text-zinc-500 hover:text-rose-300" onClick={clearAiConfig}>
           Turn off and forget the key

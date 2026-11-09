@@ -162,9 +162,11 @@ Settings → AI has one switch with five positions: Off (the default), your Anth
 - **Alt text from the photos**: a proposal under each photo's alt-text field.
 - **Draft a caption**: a full draft from the photos and an optional note. You pick this mode yourself; it is never the default.
 
+**Suggest on new photos** (Settings → AI, off by default, one switch for the whole instance) lets a paired helper work without a tap. When a draft gets photos, the Worker waits 8 seconds for more uploads, then queues one alt-text request and, for a draft that never had a caption suggestion, one caption request: a review when the draft has a caption by then, a draft when it has none. The editor shows "Suggesting…" until the answers are in. Drafts from API clients and the MCP server count too.
+
 Rules that hold for every provider:
 
-- A caption suggestion goes into the post's `suggestion` field; alt text appears next to the input. Your caption and alt text change only when you click **Put into the editor** or **Use**.
+- A caption suggestion goes into the post's `suggestion` field; alt text appears next to the input. Your caption and alt text change only when you tap **Use this caption** or **Use**.
 - Approving stays a separate tap. When the caption you approve is still the suggested text, unedited, the editor says so above the Approve button.
 - A helper's token never approves or publishes. Only a token with the opt-in `approve` scope can, and pairing never creates one.
 
@@ -192,6 +194,8 @@ The helper prints a code; type it under Settings → AI → Paired helper and cl
 | `GET /api/suggest/next?wait=25` | `Bearer <token>` | Long-polls up to 25 s. 204 when nothing is waiting; otherwise a job: `{id, postId, mode, caption, note, system, prompt, schema, photos:[{id, altText, url}]}`. Photo URLs expire after 1 hour. |
 | `POST /api/suggest/requests/<id>/result` | `Bearer <token>` | Send `{text}` (the model's raw answer, JSON inside is found), `{result:{caption, notes, alt}}`, or `{error}`. Only the helper that took the job can answer it. |
 | `POST /api/suggest/heartbeat` | `Bearer <token>` | Marks the helper online (the long-poll does this too). The UI shows a helper as online for 60 s after its last call. |
+
+Alt text a helper sends is kept per photo (`altSuggestion` on each item) until it is used or dismissed (`PATCH /api/posts/<id>` with `{"dismissAlt": ["<item id>"]}`). Open requests show on the post as `suggesting: [{mode, status}]`. `GET`/`PUT /api/suggest/auto` `{on}` reads and sets the switch above (session or `approve` scope).
 
 The token has only the `suggest` scope: it cannot list posts, write drafts, change captions, approve or publish. Remove a helper in Settings → AI to revoke it. Requests that no helper takes within an hour, or that a helper takes and does not answer within 5 minutes, are marked failed.
 
