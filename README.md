@@ -5,7 +5,7 @@ Schedule Instagram posts from your own Cloudflare account. No subscription, no t
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/trebeljahr/tidepost)
 
 - **Plan**: a queue and a month calendar of everything that is scheduled, drafted, published or failed.
-- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text.
+- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps each original until the post is published, so you can move a crop or change the shape later without picking the files again.
 - **Check**: see the post as it will look in the feed, and see where it lands on your profile grid among your real posts.
 - **Approve**: nothing goes out until you approve it. Any edit after approval removes the approval.
 - **Avoid repeats**: tidepost warns when a photo looks like one you already queued or posted.
@@ -23,7 +23,7 @@ Nothing on Cloudflare's free plan, and no card is needed. A busy month (60 posts
 | Workers: 100,000 requests/day | about 1,500 (one publisher run per minute plus your own clicks); the page itself is free static assets |
 | Cron Triggers: 5 per account | 1 |
 | D1: 5 million rows read, 100,000 written per day | a few thousand |
-| KV: 1,000 writes/day, 1 GB | about 20 writes per post; photos are deleted right after they are published |
+| KV: 1,000 writes/day, 1 GB | about 20 writes per post; photos and their originals are deleted right after they are published |
 
 If you hit a free limit, Cloudflare pauses that part until midnight UTC; nothing is billed. tidepost then retries on the next run.
 

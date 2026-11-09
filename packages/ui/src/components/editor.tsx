@@ -1,9 +1,9 @@
 "use client";
 
-import { type Aspect, DUPLICATE_DISTANCE, MAX_ALT, MAX_CAPTION, MAX_HASHTAGS, MAX_ITEMS, MAX_MENTIONS, captionStats, hamming } from "@starter/shared/limits";
+import { type Aspect, DUPLICATE_DISTANCE, MAX_ALT, MAX_CAPTION, MAX_HASHTAGS, MAX_ITEMS, MAX_MENTIONS, MAX_ORIGINAL_BYTES, captionStats, hamming } from "@starter/shared/limits";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { type Grid, type Post, api, photoUrl } from "../lib/api";
-import { type Pending, cropBox, exportJpeg, readFile } from "../lib/image";
+import { type Grid, type Item, type Post, api, originalUrl, photoUrl } from "../lib/api";
+import { ORIGINAL_TYPES, type Pending, cropBox, exportJpeg, readFile, readOriginal } from "../lib/image";
 import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
@@ -69,6 +69,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  const [note, setNote] = useState<string | null>(null);
   const room = MAX_ITEMS - post.items.length;
   const aspect = post.aspect;
 
@@ -97,7 +98,9 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   const upload = async () => {
     setBusy("Preparing…");
     setError(null);
+    setNote(null);
     let latest: Post | null = null;
+    const notKept: number[] = [];
     try {
       for (let i = 0; i < pending.length; i++) {
         const p = pending[i]!;
@@ -106,12 +109,24 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
         latest = await api<Post>(`/api/posts/${post.id}/items`, {
           method: "POST",
           body: blob,
-          headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)) },
+          headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), "x-crop-offset": String(p.offset) },
         });
+        // The original goes up too, so the photo can be cropped again later. A photo without one still works.
+        const added = latest.items[latest.items.length - 1];
+        if (added && p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type)) {
+          try {
+            latest = await api<Post>(`/api/items/${added.id}/original`, { method: "PUT", body: p.file, headers: { "content-type": p.file.type } });
+          } catch {
+            notKept.push(i + 1);
+          }
+        } else {
+          notKept.push(i + 1);
+        }
       }
       for (const p of pending) URL.revokeObjectURL(p.src);
       setPending([]);
       setSel(0);
+      if (notKept.length) setNote(`Photo ${notKept.join(", ")}: the original was not kept (JPEG, PNG or WebP up to 25 MB). To crop it again, add the file again.`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -209,6 +224,87 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
           <Notice tone="error">{error}</Notice>
         </div>
       )}
+      {note && (
+        <div className="mt-2">
+          <Notice tone="warn">{note}</Notice>
+        </div>
+      )}
+    </div>
+  );
+}
+
+async function openOriginal(item: Item, offset: number): Promise<Pending> {
+  const res = await fetch(originalUrl(item.id), { credentials: "same-origin" });
+  if (!res.ok) throw new Error(`The original of this photo could not be loaded (HTTP ${res.status}).`);
+  return readOriginal(await res.blob(), item.id, offset);
+}
+
+/** Crop an item's JPEG again from its original, at the post's shape; replaces the photo in place. */
+async function saveCrop(item: Item, p: Pending, aspect: Aspect): Promise<Post> {
+  const { blob, dhash } = await exportJpeg(p, aspect);
+  return api<Post>(`/api/items/${item.id}/image`, { method: "PUT", body: blob, headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-crop-offset": String(p.offset) } });
+}
+
+async function recrop(item: Item, aspect: Aspect): Promise<Post> {
+  const p = await openOriginal(item, item.cropOffset ?? 0.5);
+  try {
+    return await saveCrop(item, p, aspect);
+  } finally {
+    URL.revokeObjectURL(p.src);
+  }
+}
+
+/** The crop box over a photo's original. */
+function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Aspect; onSaved: (p: Post) => void; onClose: () => void }): ReactNode {
+  const [p, setP] = useState<Pending | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    let src: string | null = null;
+    openOriginal(item, item.cropOffset ?? 0.5).then(
+      (opened) => {
+        src = opened.src;
+        if (live) setP(opened);
+        else URL.revokeObjectURL(opened.src);
+      },
+      (e: unknown) => {
+        if (live) setError(e instanceof Error ? e.message : String(e));
+      },
+    );
+    return () => {
+      live = false;
+      if (src) URL.revokeObjectURL(src);
+    };
+  }, [item]);
+
+  const save = async () => {
+    if (!p) return;
+    setBusy(true);
+    setError(null);
+    try {
+      onSaved(await saveCrop(item, p, aspect));
+      onClose();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-2 rounded-lg border border-zinc-700 p-3">
+      {p ? <CropView p={p} aspect={aspect} onChange={setP} /> : !error && <p className="text-sm text-zinc-400">Loading the original…</p>}
+      {error && <Notice tone="error">{error}</Notice>}
+      <div className="flex flex-wrap items-center gap-2">
+        <button className={btnPrimary} onClick={save} disabled={!p || busy}>
+          {busy ? "Saving…" : "Save crop"}
+        </button>
+        <button className={btn} onClick={onClose} disabled={busy}>
+          Cancel
+        </button>
+        <span className="text-xs text-zinc-500">Drag the green box to choose what stays. Saving removes an approval.</span>
+      </div>
     </div>
   );
 }
@@ -256,6 +352,8 @@ export function Editor({
   const [error, setError] = useState<string | null>(null);
   const [hashes, setHashes] = useState<Hashes | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  /** The photo whose crop is open, from its original. */
+  const [cropping, setCropping] = useState<string | null>(null);
   /** Alt text proposals by item id, shown next to the inputs until used or dismissed. */
   const [altSuggest, setAltSuggest] = useState<Record<string, string>>({});
 
@@ -284,6 +382,7 @@ export function Editor({
   if (!post) return <p className="p-6 text-sm text-zinc-400">{error ?? "Loading…"}</p>;
 
   const editable = ["draft", "approved", "failed", "needs_approval"].includes(post.status);
+  const cropItem = post.items.find((it) => it.id === cropping && it.original && it.hasPhoto);
   const stats = captionStats(caption);
   const dirty = caption !== post.caption || fromLocalInput(when) !== post.scheduledAt;
   const unedited = sameCaption(caption, post.lastSuggestion);
@@ -308,6 +407,19 @@ export function Editor({
 
   const save = (): Promise<Post> => api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: { caption, scheduledAt: fromLocalInput(when) } });
   const patch = (body: Record<string, unknown>) => run("Saving…", () => api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: body }));
+
+  /** A new shape: every photo with its original is cropped again at its saved position. */
+  const reshape = (aspect: Aspect) =>
+    run("Saving…", async () => {
+      let latest = await api<Post>(`/api/posts/${post.id}`, { method: "PATCH", json: { aspect } });
+      const withOriginal = latest.items.filter((it) => it.original && it.hasPhoto);
+      for (let i = 0; i < withOriginal.length; i++) {
+        setBusy(`Cropping ${i + 1} of ${withOriginal.length} to ${aspect}…`);
+        latest = await recrop(withOriginal[i]!, aspect);
+      }
+      setCropping(null);
+      return latest;
+    });
 
   const move = (from: number, to: number) => {
     const order = post.items.map((i) => i.id);
@@ -344,7 +456,7 @@ export function Editor({
             <h2 className="mr-auto font-medium text-zinc-100">Photos</h2>
             <span className="text-xs text-zinc-500">Shape</span>
             {(["4:5", "1:1", "1.91:1"] as const).map((a) => (
-              <button key={a} className={cn(btn, "px-2 py-1 text-xs", post.aspect === a && "border-emerald-500 text-emerald-300")} disabled={!editable || !!busy} onClick={() => patch({ aspect: a })}>
+              <button key={a} className={cn(btn, "px-2 py-1 text-xs", post.aspect === a && "border-emerald-500 text-emerald-300")} disabled={!editable || !!busy} onClick={() => reshape(a)}>
                 {a}
               </button>
             ))}
@@ -353,7 +465,7 @@ export function Editor({
             <div className="mb-3 space-y-2">
               {post.items.map((it, i) => (
                 <div key={it.id} className="flex items-start gap-3">
-                  <img src={photoUrl(it.id)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
+                  <img src={photoUrl(it)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
                   <div className="min-w-0 flex-1">
                     <input
                       key={`${it.id}:${it.altText}`}
@@ -381,6 +493,11 @@ export function Editor({
                   </div>
                   {editable && (
                     <div className="flex flex-none gap-1 text-sm">
+                      {it.original && it.hasPhoto && (
+                        <button className={cn("px-1 text-xs hover:text-zinc-200 disabled:opacity-30", cropping === it.id ? "text-emerald-300" : "text-zinc-500")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
+                          crop
+                        </button>
+                      )}
                       <button className="px-1 text-zinc-500 hover:text-zinc-200 disabled:opacity-30" disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
                         ↑
                       </button>
@@ -394,6 +511,7 @@ export function Editor({
                   )}
                 </div>
               ))}
+              {editable && cropItem && <Recropper key={cropItem.id} item={cropItem} aspect={post.aspect} onSaved={accept} onClose={() => setCropping(null)} />}
             </div>
           )}
           {editable && post.items.length < MAX_ITEMS && <Uploader post={post} hashes={hashes} onUploaded={accept} />}

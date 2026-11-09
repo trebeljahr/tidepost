@@ -241,12 +241,14 @@ async function finish(env: Env, graph: Graph, post: PostRow, now: number, mediaI
 }
 
 export async function deletePhotos(env: Env, postId: string) {
-  const { results } = await env.DB.prepare("SELECT id, kv_key FROM items WHERE post_id = ? AND kv_key IS NOT NULL").bind(postId).all<{
-    id: string;
-    kv_key: string;
-  }>();
-  for (const r of results) await env.PHOTOS.delete(r.kv_key);
-  await env.DB.prepare("UPDATE items SET kv_key = NULL WHERE post_id = ?").bind(postId).run();
+  const { results } = await env.DB.prepare("SELECT kv_key, original_key FROM items WHERE post_id = ? AND (kv_key IS NOT NULL OR original_key IS NOT NULL)")
+    .bind(postId)
+    .all<{ kv_key: string | null; original_key: string | null }>();
+  for (const r of results) {
+    if (r.kv_key) await env.PHOTOS.delete(r.kv_key);
+    if (r.original_key) await env.PHOTOS.delete(r.original_key);
+  }
+  await env.DB.prepare("UPDATE items SET kv_key = NULL, original_key = NULL WHERE post_id = ?").bind(postId).run();
 }
 
 async function fail(env: Env, id: string, now: number, error: string) {

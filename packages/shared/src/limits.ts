@@ -5,6 +5,8 @@ export const MAX_MENTIONS = 20;
 export const MAX_ITEMS = 20;
 export const MAX_ALT = 1000;
 export const MAX_BYTES = 8 * 1024 * 1024;
+/** Originals kept for cropping again: JPEG, PNG or WebP, up to Workers KV's 25 MiB value limit. */
+export const MAX_ORIGINAL_BYTES = 25 * 1024 * 1024;
 export const MIN_WIDTH = 320;
 export const MAX_WIDTH = 1440;
 

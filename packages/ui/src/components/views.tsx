@@ -13,7 +13,7 @@ function Row({ post, active, onOpen }: { post: Post; active: boolean; onOpen: ()
   const when = post.status === "published" ? post.publishedAt : post.scheduledAt;
   return (
     <button onClick={onOpen} className={cn("flex w-full items-center gap-3 rounded-lg px-2 py-2 text-left", active ? "bg-emerald-500/10 ring-1 ring-emerald-500/50" : "hover:bg-zinc-900")}>
-      {cover ? <img src={photoUrl(cover.id)} alt="" className="h-12 w-12 flex-none rounded object-cover" /> : <span className="h-12 w-12 flex-none rounded bg-zinc-800" />}
+      {cover ? <img src={photoUrl(cover)} alt="" className="h-12 w-12 flex-none rounded object-cover" /> : <span className="h-12 w-12 flex-none rounded bg-zinc-800" />}
       <span className="min-w-0 flex-1">
         <span className="block truncate text-sm text-zinc-100">{post.caption.split("\n")[0] || <span className="text-zinc-500">No caption</span>}</span>
         <span className="block text-xs text-zinc-500">
@@ -104,7 +104,7 @@ export function Calendar({ posts, active, onOpen }: { posts: Post[]; active?: st
                     className={cn("mt-0.5 block w-full overflow-hidden rounded", p.id === active && "ring-2 ring-emerald-400", p.status === "failed" && "ring-1 ring-rose-400", p.status === "draft" && "opacity-60")}
                     title={`${at} · ${p.caption.slice(0, 80)}`}
                   >
-                    {cover ? <img src={photoUrl(cover.id)} alt="" className="aspect-square w-full object-cover" /> : <span className="block aspect-square bg-zinc-800" />}
+                    {cover ? <img src={photoUrl(cover)} alt="" className="aspect-square w-full object-cover" /> : <span className="block aspect-square bg-zinc-800" />}
                   </button>
                 );
               })}

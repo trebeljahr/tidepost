@@ -7,6 +7,10 @@ export interface Item {
   altText: string;
   dhash: string | null;
   hasPhoto: boolean;
+  /** The photo as picked, kept so it can be cropped again; null for photos added without one. */
+  original: { type: string; bytes: number } | null;
+  /** Where the crop box sits along the original's long side, 0..1. */
+  cropOffset: number | null;
 }
 
 export type Status = "draft" | "approved" | "publishing" | "published" | "failed" | "needs_approval";
@@ -110,6 +114,9 @@ export async function api<T>(path: string, init: { method?: string; json?: unkno
   return data as T;
 }
 
-export const photoUrl = (itemId: string): string => url(`/api/items/${itemId}/image`);
+/** A photo's JPEG. Pass the item, not only its id, where the photo can change: a new crop keeps the id, so the URL carries its size and hash to skip the browser's cached copy. */
+export const photoUrl = (item: string | Pick<Item, "id" | "bytes" | "dhash">): string =>
+  typeof item === "string" ? url(`/api/items/${item}/image`) : url(`/api/items/${item.id}/image?v=${item.bytes}.${item.dhash ?? ""}`);
+export const originalUrl = (itemId: string): string => url(`/api/items/${itemId}/original`);
 export const gridUrl = (id: string): string => url(`/api/grid/${id}/image`);
 export const avatarUrl = (): string => url("/api/grid/avatar");

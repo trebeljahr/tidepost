@@ -5,6 +5,7 @@ export interface Pending {
   key: string;
   name: string;
   src: string; // object URL of the original
+  file?: Blob; // the picked file, uploaded as the original so the photo can be cropped again
   w: number;
   h: number;
   offset: number; // 0..1 along the long side
@@ -21,7 +22,20 @@ export async function readFile(file: File): Promise<Pending> {
     URL.revokeObjectURL(src);
     throw new Error(`${file.name} is not an image this browser can open. HEIC photos: export them as JPEG first.`);
   });
-  return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src, w: image.naturalWidth, h: image.naturalHeight, offset: 0.5, alt: "" };
+  return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src, file, w: image.naturalWidth, h: image.naturalHeight, offset: 0.5, alt: "" };
+}
+
+/** Formats the Worker keeps as originals (every browser decodes them for cropping again). */
+export const ORIGINAL_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+/** A stored original, opened for cropping again. The caller revokes `src`. */
+export async function readOriginal(blob: Blob, key: string, offset: number): Promise<Pending> {
+  const src = URL.createObjectURL(blob);
+  const image = await loadImage(src).catch((e: unknown) => {
+    URL.revokeObjectURL(src);
+    throw e;
+  });
+  return { key, name: key, src, w: image.naturalWidth, h: image.naturalHeight, offset, alt: "" };
 }
 
 export function loadImage(src: string): Promise<HTMLImageElement> {

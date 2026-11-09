@@ -1,4 +1,4 @@
-import { MAX_ALT, MAX_BYTES, MAX_ITEMS, isAspect, postProblems } from "@starter/shared/limits";
+import { MAX_ALT, MAX_BYTES, MAX_ITEMS, MAX_ORIGINAL_BYTES, isAspect, postProblems } from "@starter/shared/limits";
 import { type Principal, authenticate, hasScope, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { Graph, GraphError } from "./graph";
@@ -37,6 +37,10 @@ interface ItemDb {
   bytes: number;
   alt_text: string;
   dhash: string | null;
+  original_key: string | null;
+  original_type: string | null;
+  original_bytes: number | null;
+  crop_offset: number | null;
 }
 
 const EDITABLE = new Set(["draft", "approved", "failed", "needs_approval"]);
@@ -51,7 +55,7 @@ async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> 
   const map = new Map<string, ItemDb[]>();
   if (!ids.length) return map;
   const { results } = await env.DB.prepare(
-    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
+    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
   )
     .bind(...ids)
     .all<ItemDb>();
@@ -89,6 +93,8 @@ function present(p: PostDb, items: ItemDb[]) {
       altText: i.alt_text,
       dhash: i.dhash,
       hasPhoto: !!i.kv_key,
+      original: i.original_key ? { type: i.original_type ?? "image/jpeg", bytes: i.original_bytes ?? 0 } : null,
+      cropOffset: i.crop_offset,
     })),
     problems: postProblems(p.caption, items),
   };
@@ -113,6 +119,23 @@ export function jpegSize(buf: Uint8Array): { width: number; height: number } | n
     i += 2 + len;
   }
   return null;
+}
+
+/** JPEG, PNG or WebP by their magic bytes: the formats every browser can decode for cropping again. */
+export function imageType(buf: Uint8Array): "image/jpeg" | "image/png" | "image/webp" | null {
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return "image/png";
+  const tag = (o: number) => String.fromCharCode(buf[o]!, buf[o + 1]!, buf[o + 2]!, buf[o + 3]!);
+  if (buf.length >= 12 && tag(0) === "RIFF" && tag(8) === "WEBP") return "image/webp";
+  return null;
+}
+
+/** `x-crop-offset`: the crop box's position along the long side, 0..1; null when absent or invalid. */
+function cropOffsetOf(req: Request): number | null {
+  const raw = req.headers.get("x-crop-offset");
+  if (raw === null || raw === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? Math.min(1, Math.max(0, n)) : null;
 }
 
 /** Any edit drops the approval: what was approved is no longer what would be published. */
@@ -295,16 +318,27 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     }
   }
 
-  const im = path.match(/^\/api\/items\/([\w-]+)(\/image)?$/);
+  const im = path.match(/^\/api\/items\/([\w-]+)(\/image|\/original)?$/);
   if (im) {
-    requireScope(principal, im[2] ? "read" : "approve");
-    if (im[2] && m === "GET") return photoResponse(env, im[1], "private, max-age=3600");
+    const itemId = im[1]!;
+    if (im[2] && m === "GET") {
+      requireScope(principal, "read");
+      return im[2] === "/image" ? photoResponse(env, itemId, "private, max-age=3600") : originalResponse(env, itemId);
+    }
+    if (im[2] && m === "PUT") {
+      requireScope(principal, "drafts");
+      return im[2] === "/image" ? replaceImage(env, req, itemId, principal, now) : putOriginal(env, req, itemId, principal);
+    }
+    requireScope(principal, "approve");
     if (!im[2] && m === "DELETE") {
-      const it = await env.DB.prepare("SELECT post_id, kv_key FROM items WHERE id = ?").bind(im[1]).first<{ post_id: string; kv_key: string | null }>();
+      const it = await env.DB.prepare("SELECT post_id, kv_key, original_key FROM items WHERE id = ?")
+        .bind(itemId)
+        .first<{ post_id: string; kv_key: string | null; original_key: string | null }>();
       if (!it) throw new HttpError(404, "No such photo.");
       assertEditable(await loadPost(env, it.post_id));
       if (it.kv_key) await env.PHOTOS.delete(it.kv_key);
-      await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(im[1]).run();
+      if (it.original_key) await env.PHOTOS.delete(it.original_key);
+      await env.DB.prepare("DELETE FROM items WHERE id = ?").bind(itemId).run();
       await renumber(env, it.post_id);
       await bump(env, it.post_id, now);
       return postResponse(env, it.post_id);
@@ -316,6 +350,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
 
 async function renumber(env: Env, postId: string) {
   const { results } = await env.DB.prepare("SELECT id FROM items WHERE post_id = ? ORDER BY position").bind(postId).all<{ id: string }>();
+  if (!results.length) return; // D1 refuses an empty batch: removing the last photo answered 500
   await env.DB.batch(results.map((r, i) => env.DB.prepare("UPDATE items SET position = ? WHERE id = ?").bind(i, r.id)));
 }
 
@@ -379,12 +414,71 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
   const kvKey = `photo/${id}`;
   await env.PHOTOS.put(kvKey, buf, { metadata: { postId } });
   await env.DB.prepare(
-    "INSERT INTO items (id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO items (id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, crop_offset, uploaded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
   )
-    .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, now)
+    .bind(id, postId, count, kvKey, size.width, size.height, buf.byteLength, alt, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), now)
     .run();
   await bump(env, postId, now);
   return postResponse(env, postId);
+}
+
+interface ItemRow {
+  post_id: string;
+  kv_key: string | null;
+  original_key: string | null;
+}
+
+/** The item and its post, editable by this principal: tokens without `approve` only change drafts, as for new photos. */
+async function editableItem(env: Env, itemId: string, principal: Principal): Promise<ItemRow> {
+  const it = await env.DB.prepare("SELECT post_id, kv_key, original_key FROM items WHERE id = ?").bind(itemId).first<ItemRow>();
+  if (!it) throw new HttpError(404, "No such photo.");
+  const p = await loadPost(env, it.post_id);
+  assertEditable(p);
+  if (!hasScope(principal, "approve") && p.status !== "draft") throw new HttpError(403, "API tokens can only change photos of drafts.");
+  return it;
+}
+
+/** Store the photo's original, for cropping again later. Not a content edit: the approved JPEG stays as it is. */
+async function putOriginal(env: Env, req: Request, itemId: string, principal: Principal): Promise<Response> {
+  const it = await editableItem(env, itemId, principal);
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_ORIGINAL_BYTES) throw new HttpError(413, "Originals must be 25 MB or smaller.");
+  const buf = new Uint8Array(await req.arrayBuffer());
+  if (buf.byteLength > MAX_ORIGINAL_BYTES) throw new HttpError(413, "Originals must be 25 MB or smaller.");
+  const type = imageType(buf);
+  if (!type) throw new HttpError(415, "Originals must be JPEG, PNG or WebP.");
+  const key = `original/${itemId}`;
+  await env.PHOTOS.put(key, buf, { metadata: { postId: it.post_id, type } });
+  await env.DB.prepare("UPDATE items SET original_key = ?, original_type = ?, original_bytes = ?, crop_offset = COALESCE(?, crop_offset) WHERE id = ?")
+    .bind(key, type, buf.byteLength, cropOffsetOf(req), itemId)
+    .run();
+  return postResponse(env, it.post_id);
+}
+
+async function originalResponse(env: Env, itemId: string): Promise<Response> {
+  const row = await env.DB.prepare("SELECT original_key, original_type FROM items WHERE id = ?")
+    .bind(itemId)
+    .first<{ original_key: string | null; original_type: string | null }>();
+  const body = row?.original_key ? await env.PHOTOS.get(row.original_key, "stream") : null;
+  if (!body) return new Response("Not found", { status: 404 });
+  return new Response(body, { headers: { "content-type": row?.original_type ?? "image/jpeg", "cache-control": "private, max-age=3600" } });
+}
+
+/** A new crop of the same photo: replaces the JPEG in place, keeps its place in the post and its alt text. */
+async function replaceImage(env: Env, req: Request, itemId: string, principal: Principal, now: number): Promise<Response> {
+  const it = await editableItem(env, itemId, principal);
+  if (!it.kv_key) throw new HttpError(409, "The photos of this post are gone; create it again.");
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BYTES) throw new HttpError(413, "Photos must be 8 MB or smaller.");
+  const buf = new Uint8Array(await req.arrayBuffer());
+  if (buf.byteLength > MAX_BYTES) throw new HttpError(413, "Photos must be 8 MB or smaller.");
+  const size = jpegSize(buf);
+  if (!size) throw new HttpError(415, "Only JPEG photos are accepted. The editor converts other formats for you.");
+  const dhash = req.headers.get("x-dhash");
+  await env.PHOTOS.put(it.kv_key, buf, { metadata: { postId: it.post_id } });
+  await env.DB.prepare("UPDATE items SET width = ?, height = ?, bytes = ?, dhash = ?, crop_offset = COALESCE(?, crop_offset), container_id = NULL, child_ready = 0 WHERE id = ?")
+    .bind(size.width, size.height, buf.byteLength, dhash && /^[0-9a-f]{16}$/.test(dhash) ? dhash : null, cropOffsetOf(req), itemId)
+    .run();
+  await bump(env, it.post_id, now);
+  return postResponse(env, it.post_id);
 }
 
 async function approve(env: Env, req: Request, id: string, now: number, immediately: boolean): Promise<Response> {

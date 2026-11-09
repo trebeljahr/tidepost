@@ -126,7 +126,7 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
     const code = userCode();
     const name =
       String(body.name ?? "")
-        .replace(/[\u0000-\u001f\u007f]/g, "")
+        .replace(/\p{Cc}/gu, "")
         .trim()
         .slice(0, 60) || "Helper";
     await env.DB.prepare("INSERT INTO pairings (id, device_hash, user_code, name, scopes, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?)")
