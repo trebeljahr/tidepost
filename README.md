@@ -5,7 +5,7 @@ Schedule Instagram posts from your own Cloudflare account. No subscription, no t
 [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/trebeljahr/tidepost)
 
 - **Plan**: a queue and a month calendar of everything that is scheduled, drafted, published or failed.
-- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps a copy of each photo (1350 px on the short side, enough for a full 1080 px crop in every shape) until the post is published, so you can move a crop or change the shape later without picking the files again.
+- **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps a copy of each photo (1350 px on the short side, enough for a full 1080 px crop in every shape) until the post is published, so you can move a crop or change the shape later without picking the files again. The published JPEG is cut from the full-size photo, scaled with a Lanczos filter in background workers and encoded once, while you crop and write alt text.
 - **Check**: see the post as it will look in the feed, and see where it lands on your profile grid among your real posts.
 - **Approve**: nothing goes out until you approve it. Any edit after approval removes the approval.
 - **Tag people**: tap a photo where someone is and type or pick their username. Each photo of a carousel has its own tags. Suggestions come from the people you tagged or @mentioned before, newest and most frequent first.

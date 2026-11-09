@@ -5,7 +5,7 @@ import { Fragment, type ReactNode, useCallback, useEffect, useRef, useState } fr
 import { type Grid, type Item, NetworkError, type Post, api, originalUrl, photoUrl } from "../lib/api";
 import { isLocalId } from "../lib/offline/queue";
 import { cachedGet, discardLocalPost, dropQueuedPhoto, editPost, loadPost, mustQueue, onSynced, queuePhoto, settled, useSync } from "../lib/offline/store";
-import { type Corner, type Crop, ORIGINAL_TYPES, OUTPUT_WIDTH, type Pending, cropBox, cropHeaders, exportJpeg, maxZoom, moveCrop, readFile, readOriginal, resizeCrop, zoomCrop, zoomTo } from "../lib/image";
+import { type Corner, type Crop, type Exported, ORIGINAL_TYPES, OUTPUT_WIDTH, PICK_TYPES, type Pending, cropBox, cropHeaders, exportJpeg, forgetExport, maxZoom, moveCrop, prepareExport, readFiles, readOriginal, resizeCrop, zoomCrop, zoomTo } from "../lib/image";
 import { fmt, fromLocalInput, relative, toLocalInput } from "../lib/time";
 import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
@@ -215,6 +215,12 @@ function CropView({ p, aspect, onChange }: { p: Pending; aspect: Aspect; onChang
   );
 }
 
+/** The kept copy to store with an uploaded photo, if the Worker takes its type and size. */
+function keptCopy(ex: Exported): Blob | undefined {
+  const o = ex.original;
+  return o && o.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(o.type) ? o : undefined;
+}
+
 function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | null; onUploaded: (p: Post) => void }): ReactNode {
   const [pending, setPending] = useState<Pending[]>([]);
   const [sel, setSel] = useState(0);
@@ -227,16 +233,15 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   const add = async (files: FileList | File[]) => {
 
     const list = [...files].filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|avif)$/i.test(f.name));
-    const out: Pending[] = [];
     const take = list.slice(0, Math.max(0, room - pending.length));
-    for (let i = 0; i < take.length; i++) {
-      setBusy(`Reading photo ${i + 1} of ${take.length}…`);
-      try {
-        out.push(await readFile(take[i]!));
-      } catch (e) {
-        showError(e, `Reading ${take[i]!.name}`);
-      }
-    }
+    setBusy(`Reading ${take.length} photo${take.length === 1 ? "" : "s"}…`);
+    // A few side by side, in workers; each one shows up as soon as it is ready, in the order picked.
+    const read = await readFiles(take, (done) => setBusy(`Read ${done} of ${take.length} photos…`));
+    const out: Pending[] = [];
+    read.forEach((r, i) => {
+      if (r instanceof Error) showError(r, `Reading ${take[i]!.name}`);
+      else out.push(r);
+    });
     setBusy(null);
     if (list.length > room - pending.length) showWarning(`A post holds ${MAX_ITEMS} photos`, "The extra ones were left out.");
     setPending((p) => [...p, ...out]);
@@ -244,7 +249,10 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
 
   const remove = (i: number) => {
     const gone = pending[i];
-    if (gone) URL.revokeObjectURL(gone.src);
+    if (gone) {
+      URL.revokeObjectURL(gone.src);
+      forgetExport(gone.key);
+    }
     setPending((p) => p.filter((_, j) => j !== i));
     setSel((s) => Math.max(0, Math.min(s, pending.length - 2)));
   };
@@ -255,10 +263,10 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     for (let i = 0; i < list.length; i++) {
       setBusy(`Saving photo ${i + 1} of ${list.length} on this device…`);
       const p = list[i]!;
-      const { blob, dhash, width, height } = await exportJpeg(p, aspect);
-      const keep = p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type) ? p.file : undefined;
-      latest = await queuePhoto(latest, { jpeg: blob, dhash, alt: p.alt.slice(0, MAX_ALT), offset: p.offset, zoom: p.zoom, cross: p.cross, width, height, original: keep });
+      const ex = await exportJpeg(p, aspect);
+      latest = await queuePhoto(latest, { jpeg: ex.blob, dhash: ex.dhash, alt: p.alt.slice(0, MAX_ALT), offset: p.offset, zoom: p.zoom, cross: p.cross, width: ex.width, height: ex.height, original: keptCopy(ex) });
       URL.revokeObjectURL(p.src);
+      forgetExport(p.key);
     }
     setPending([]);
     setSel(0);
@@ -285,23 +293,26 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     let latest: Post | null = null;
     let done = 0;
     let next = 0;
-    // Three at a time: one photo's crop and upload overlap with the next one's.
+    // Three at a time: one photo's upload overlaps with the next one's. Most were cropped and
+    // encoded in the background already (prepareExport); the rest are made in the photo workers.
     const worker = async () => {
       while (next < list.length) {
         const i = next++;
         const p = list[i]!;
-        const { blob, dhash } = await exportJpeg(p, aspect);
+        const ex = await exportJpeg(p, aspect);
         const added = await api<Post & { addedItemId?: string }>(`/api/posts/${post.id}/items`, {
           method: "POST",
-          body: blob,
-          headers: { "content-type": "image/jpeg", "x-dhash": dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), ...cropHeaders(p) },
+          body: ex.blob,
+          headers: { "content-type": "image/jpeg", "x-dhash": ex.dhash, "x-alt-text": encodeURIComponent(p.alt.slice(0, MAX_ALT)), ...cropHeaders(p) },
         });
         ids[i] = added.addedItemId;
         latest = added;
+        forgetExport(p.key);
         // The kept copy goes up too, so the photo can be cropped again later. A photo without one still works.
-        if (added.addedItemId && p.file && p.file.size <= MAX_ORIGINAL_BYTES && ORIGINAL_TYPES.includes(p.file.type)) {
+        const keep = keptCopy(ex);
+        if (added.addedItemId && keep) {
           try {
-            latest = await api<Post>(`/api/items/${added.addedItemId}/original`, { method: "PUT", body: p.file, headers: { "content-type": p.file.type } });
+            latest = await api<Post>(`/api/items/${added.addedItemId}/original`, { method: "PUT", body: keep, headers: { "content-type": keep.type } });
           } catch {
             notKept.push(i + 1);
           }
@@ -368,17 +379,30 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   useEffect(() => {
     if (!current || current.dhash || !hashes) return;
     let stop = false;
-    exportJpeg(current, aspect).then(({ dhash }) => {
-      if (stop) return;
-      const own = hashes.own.find((h) => h.postId !== post.id && hamming(h.dhash, dhash) <= DUPLICATE_DISTANCE);
-      const grid = hashes.grid.find((h) => hamming(h.dhash, dhash) <= DUPLICATE_DISTANCE);
-      const duplicateOf = own ? (own.status === "published" ? "a photo you already published with tidepost" : "a photo in another planned post") : grid ? "a photo already on your profile" : undefined;
-      setPending((ps) => ps.map((x) => (x.key === current.key ? { ...x, dhash, duplicateOf } : x)));
-    });
+    const t = setTimeout(() => {
+      exportJpeg(current, aspect)
+        .then(({ dhash }) => {
+          if (stop) return;
+          const own = hashes.own.find((h) => h.postId !== post.id && hamming(h.dhash, dhash) <= DUPLICATE_DISTANCE);
+          const grid = hashes.grid.find((h) => hamming(h.dhash, dhash) <= DUPLICATE_DISTANCE);
+          const duplicateOf = own ? (own.status === "published" ? "a photo you already published with tidepost" : "a photo in another planned post") : grid ? "a photo already on your profile" : undefined;
+          setPending((ps) => ps.map((x) => (x.key === current.key ? { ...x, dhash, duplicateOf } : x)));
+        })
+        .catch(() => undefined); // the upload reports it
+    }, 300); // not on every step of a drag
     return () => {
       stop = true;
+      clearTimeout(t);
     };
   }, [current, aspect, hashes, post.id]);
+
+  // The other photos are cropped and encoded in the background too, so Upload mostly only has to send.
+  useEffect(() => {
+    const t = setTimeout(() => {
+      for (const p of pending) prepareExport(p, aspect);
+    }, 600);
+    return () => clearTimeout(t);
+  }, [pending, aspect]);
 
   return (
     <div
@@ -400,7 +424,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
           <span className="text-xs">
             Cropped to {aspect} in your browser, saved as JPEG, 1080 px wide. {room} of {MAX_ITEMS} slots left.
           </span>
-          <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => e.target.files && void add(e.target.files)} disabled={room <= 0} />
+          <input type="file" accept={PICK_TYPES} multiple className="hidden" onChange={(e) => e.target.files && void add(e.target.files)} disabled={room <= 0} />
         </label>
       ) : (
         <div className="space-y-3">
@@ -465,7 +489,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
             {pending.length < room && (
               <label className="flex w-20 flex-none cursor-pointer items-center justify-center rounded border border-dashed border-zinc-700 text-xl text-zinc-500 hover:text-zinc-200 sm:w-16" style={{ height: "5rem" }}>
                 +
-                <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => e.target.files && void add(e.target.files)} />
+                <input type="file" accept={PICK_TYPES} multiple className="hidden" onChange={(e) => e.target.files && void add(e.target.files)} />
               </label>
             )}
           </div>

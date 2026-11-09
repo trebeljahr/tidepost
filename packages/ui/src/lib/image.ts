@@ -1,11 +1,16 @@
 import { ASPECTS, type Aspect, MAX_BYTES } from "@starter/shared/limits";
+import { PHOTO_WORKERS, processPhoto } from "./photo-worker";
 
 /** A photo picked in the browser, before upload. */
 export interface Pending {
   key: string;
   name: string;
-  src: string; // object URL of the original
-  file?: Blob; // the kept copy (see readFile), uploaded as the original so the photo can be cropped again
+  src: string; // object URL of a copy to show while cropping
+  file?: Blob; // a kept copy made earlier, if any; exportJpeg makes one from `source` otherwise
+  /** The sharpest photo at hand to crop from: the picked file itself, or the stored original. */
+  source?: Blob;
+  /** `source` is the picked file: the upload makes the kept copy from it. */
+  picked?: boolean;
   w: number;
   h: number;
   offset: number; // 0..1 along the side the full-size box slides on
@@ -17,54 +22,67 @@ export interface Pending {
 }
 
 /**
- * Width of the JPEG that is published. Meta's publishing API takes 320–1440 px and scales wider
- * photos down; the feed shows photos at about 1080 px, so more is stored but not seen.
+ * Width of the JPEG that is published. Instagram shows feed photos 1080 px wide; Meta's
+ * publishing API takes up to 1440 px but scales them down, so wider only costs upload time.
  */
 export const OUTPUT_WIDTH = 1080;
-/** JPEG quality of the published photo. Instagram encodes every photo again, so a higher setting only adds bytes. */
-export const OUTPUT_QUALITY = 0.85;
+/** JPEG quality of the published photo. Instagram encodes every photo again, so this one has to carry all the detail. */
+export const OUTPUT_QUALITY = 0.92;
 /** JPEG quality of the kept copy used for cropping again. */
 const SOURCE_QUALITY = 0.85;
 
 /**
  * The kept copy of a picked photo: its short side at most 1350 px, the least that still gives a
- * full 1080 px crop in every shape (4:5 from a 3:2 photo needs 1350 px of height). A phone photo
- * shrinks from 3–8 MB to well under 1 MB, so uploads are quick and storage stays small.
+ * full 1080 px crop in every shape (4:5 from a 3:2 photo needs 1350 px of height).
  */
 export const SOURCE_SHORT_SIDE = 1350;
 /** Canvas size browsers handle safely on phones (Safari's limit is about 16.7 million pixels). */
 const SOURCE_MAX_PIXELS = 12_000_000;
+/** The copy shown while cropping: quick to make (canvas only), never uploaded. */
+const PREVIEW_SHORT_SIDE = SOURCE_SHORT_SIDE; // the crop editor measures in these pixels (MIN_CROP_WIDTH)
+const PREVIEW_QUALITY = 0.85;
 
 /** Scale factor for the kept copy; never enlarges. */
 export function sourceScale(w: number, h: number): number {
   return Math.min(1, SOURCE_SHORT_SIDE / Math.min(w, h), Math.sqrt(SOURCE_MAX_PIXELS / (w * h)));
 }
 
-export async function readFile(file: File): Promise<Pending> {
-  const full = URL.createObjectURL(file);
-  try {
-    const image = await loadImage(full).catch(() => {
-      throw new Error(`${file.name} is not an image this browser can open. HEIC photos: export them as JPEG first.`);
-    });
-    const scale = sourceScale(image.naturalWidth, image.naturalHeight);
-    const w = Math.round(image.naturalWidth * scale);
-    const h = Math.round(image.naturalHeight * scale);
-    const canvas = document.createElement("canvas");
-    canvas.width = w;
-    canvas.height = h;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("This browser cannot draw images (no canvas).");
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(image, 0, 0, w, h);
-    const blob = await toBlob(canvas, SOURCE_QUALITY);
-    return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src: URL.createObjectURL(blob), file: blob, w, h, offset: 0.5, alt: "" };
-  } finally {
-    URL.revokeObjectURL(full); // the full-size decode is not kept: ten phone photos would fill a phone's memory
-  }
-}
-
 /** Formats the Worker keeps as originals (every browser decodes them for cropping again). */
 export const ORIGINAL_TYPES = ["image/jpeg", "image/png", "image/webp"];
+
+/** File types the photo pickers ask for. Naming HEIC stops iOS from converting every photo to JPEG before the page gets it. */
+export const PICK_TYPES = "image/*,image/heic,image/heif";
+
+const undecodable = (name: string) => (e: unknown): never => {
+  if (e instanceof Error && e.message === "undecodable") throw new Error(`${name} is not an image this browser can open. HEIC photos: export them as JPEG first.`);
+  throw e;
+};
+
+/**
+ * A picked photo, ready to crop: only a small copy for the screen is made now, in a worker. The
+ * file stays at hand; the upload cuts the published JPEG and the kept copy from it.
+ */
+export async function readFile(file: File): Promise<Pending> {
+  const r = await processPhoto(file, { kind: "fit", shortSide: PREVIEW_SHORT_SIDE, maxPixels: SOURCE_MAX_PIXELS, quality: PREVIEW_QUALITY, filter: "fast", keepTypes: ORIGINAL_TYPES, keepBytes: MAX_BYTES }, true).catch(undecodable(file.name));
+  const preview = r.blob ?? file;
+  return { key: `${file.name}-${Math.random().toString(36).slice(2)}`, name: file.name, src: URL.createObjectURL(preview), source: file, picked: true, w: r.width, h: r.height, offset: 0.5, alt: "" };
+}
+
+/** Read several picked photos side by side, in the order given. A photo that fails comes back as its Error. */
+export async function readFiles(files: File[], onProgress?: (done: number) => void): Promise<(Pending | Error)[]> {
+  const out: (Pending | Error)[] = [];
+  let next = 0;
+  let done = 0;
+  const lane = async (): Promise<void> => {
+    while (next < files.length) {
+      const i = next++;
+      out[i] = await readFile(files[i]!).catch((e: unknown) => (e instanceof Error ? e : new Error(String(e))));
+      onProgress?.(++done);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(PHOTO_WORKERS, files.length) }, lane));
+  return out;
+}
 
 /** A stored original, opened for cropping again. The caller revokes `src`. */
 export async function readOriginal(blob: Blob, key: string, crop: Crop): Promise<Pending> {
@@ -73,7 +91,7 @@ export async function readOriginal(blob: Blob, key: string, crop: Crop): Promise
     URL.revokeObjectURL(src);
     throw e;
   });
-  return { key, name: key, src, w: image.naturalWidth, h: image.naturalHeight, ...crop, alt: "" };
+  return { key, name: key, src, source: blob, w: image.naturalWidth, h: image.naturalHeight, ...crop, alt: "" };
 }
 
 export function loadImage(src: string): Promise<HTMLImageElement> {
@@ -180,30 +198,78 @@ export function cropHeaders(c: Crop): Record<string, string> {
   return { "x-crop-offset": String(c.offset), "x-crop-zoom": String(c.zoom ?? 1), "x-crop-cross": String(c.cross ?? 0.5) };
 }
 
-/** Crop, resize to 1080 px wide and encode as JPEG (sRGB canvas), staying under 8 MB. */
-export async function exportJpeg(p: Pending, aspect: Aspect): Promise<{ blob: Blob; width: number; height: number; dhash: string }> {
-  const image = await loadImage(p.src);
-  const box = cropBox(p, aspect);
-  const width = Math.min(OUTPUT_WIDTH, box.w);
-  const height = Math.round((box.h * width) / box.w);
-  const canvas = document.createElement("canvas");
-  canvas.width = width;
-  canvas.height = height;
-  const ctx = canvas.getContext("2d");
-  if (!ctx) throw new Error("This browser cannot draw images (no canvas).");
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(image, box.x, box.y, box.w, box.h, 0, 0, width, height);
-  let quality = OUTPUT_QUALITY;
-  let blob = await toBlob(canvas, quality);
-  while (blob.size > MAX_BYTES && quality > 0.5) {
-    quality -= 0.1;
-    blob = await toBlob(canvas, quality);
-  }
-  return { blob, width, height, dhash: dhashOf(canvas) };
+/** The crop box as fractions of the photo, so it is the same on the full-size file as on the copy it was set on. */
+function relativeBox(p: Pending, aspect: Aspect): Box {
+  const b = cropBox(p, aspect);
+  return { x: b.x / p.w, y: b.y / p.h, w: b.w / p.w, h: b.h / p.h };
 }
 
-function toBlob(canvas: HTMLCanvasElement, quality: number): Promise<Blob> {
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("JPEG export failed"))), "image/jpeg", quality));
+async function sourceOf(p: Pending, sharpest: boolean): Promise<Blob> {
+  const blob = sharpest ? (p.source ?? p.file) : (p.file ?? p.source);
+  if (blob) return blob;
+  return (await fetch(p.src)).blob();
+}
+
+export interface Exported {
+  blob: Blob;
+  width: number;
+  height: number;
+  dhash: string;
+  /** The kept copy to store as the original, for a picked photo: made from the same decode, or the file itself when it is small enough. */
+  original?: Blob;
+}
+
+/**
+ * Crop, resize to at most 1080 px wide with a Lanczos filter and encode once as JPEG (sRGB),
+ * staying under 8 MB, from the full-size photo. For a picked photo, the kept copy comes from the same decode, and the
+ * result is remembered for its current crop: see prepareExport.
+ */
+export function exportJpeg(p: Pending, aspect: Aspect, urgent = true): Promise<Exported> {
+  if (!p.picked) return makeExport(p, aspect, urgent);
+  const at = `${aspect}@${p.offset}@${p.zoom ?? 1}@${p.cross ?? 0.5}`;
+  const hit = prepared.get(p.key);
+  if (hit?.at === at) return hit.job;
+  const job = makeExport(p, aspect, urgent);
+  prepared.set(p.key, { at, job });
+  job.catch(() => {
+    if (prepared.get(p.key)?.job === job) prepared.delete(p.key);
+  });
+  return job;
+}
+
+/** Picked photos' exports for their latest crop, by key: made while the person still crops, so Upload only has to send them. */
+const prepared = new Map<string, { at: string; job: Promise<Exported> }>();
+
+/** Start a picked photo's export in the background, behind anything someone waits for. */
+export function prepareExport(p: Pending, aspect: Aspect): void {
+  exportJpeg(p, aspect, false).catch(() => undefined);
+}
+
+/** Drop a remembered export (the photo was uploaded or removed). */
+export function forgetExport(key: string): void {
+  prepared.delete(key);
+}
+
+async function makeExport(p: Pending, aspect: Aspect, urgent: boolean): Promise<Exported> {
+  const source = await sourceOf(p, true);
+  const keep = p.picked && !p.file;
+  const r = await processPhoto(
+    source,
+    {
+      kind: "crop",
+      rect: relativeBox(p, aspect),
+      ratio: ASPECTS[aspect],
+      maxWidth: OUTPUT_WIDTH,
+      quality: OUTPUT_QUALITY,
+      maxBytes: MAX_BYTES,
+      encode: true,
+      filter: "lanczos",
+      ...(keep ? { original: { shortSide: SOURCE_SHORT_SIDE, maxPixels: SOURCE_MAX_PIXELS, quality: SOURCE_QUALITY, filter: "lanczos", keepTypes: ORIGINAL_TYPES, keepBytes: MAX_BYTES } as const } : {}),
+    },
+    urgent,
+  ).catch(undecodable(p.name));
+  if (!r.blob) throw new Error("JPEG export failed");
+  return { blob: r.blob, width: r.width, height: r.height, dhash: r.dhash, original: keep ? (r.original ?? source) : p.file };
 }
 
 /** 64-bit difference hash: 9×8 greyscale, compare neighbours. Robust to resizing and re-encoding. */
