@@ -58,6 +58,12 @@ export interface GridItem {
   permalink: string | null;
   timestamp: string | null;
   dhash: string | null;
+  /** The caption on Instagram; null before the mirror stored captions (older Workers leave it out). */
+  caption?: string | null;
+  /** A carousel's photos and videos in order; their images load from gridUrl(id, n). */
+  children?: { id: string; mediaType: string }[] | null;
+  /** The tidepost post this was published from, if any. */
+  postId?: string | null;
 }
 
 export interface StorageUse {
@@ -171,5 +177,6 @@ export const photoUrl = (item: string | Pick<Item, "id" | "bytes" | "dhash">): s
   return typeof item === "string" ? url(`/api/items/${item}/image`) : url(`/api/items/${item.id}/image?v=${item.bytes}.${item.dhash ?? ""}`);
 };
 export const originalUrl = (itemId: string): string => url(`/api/items/${itemId}/original`);
-export const gridUrl = (id: string): string => url(`/api/grid/${id}/image`);
+/** A real post's cover, or with `n` one photo of its carousel. */
+export const gridUrl = (id: string, n?: number): string => url(n === undefined ? `/api/grid/${id}/image` : `/api/grid/${id}/image?n=${n}`);
 export const avatarUrl = (): string => url("/api/grid/avatar");

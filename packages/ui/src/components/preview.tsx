@@ -1,9 +1,11 @@
 "use client";
 
 import { type ReactNode, useEffect, useState } from "react";
-import { type Grid, type Post, avatarUrl, gridUrl, photoUrl } from "../lib/api";
+import { type Grid, type GridItem, type Post, avatarUrl, gridUrl, photoUrl } from "../lib/api";
 import { fmt } from "../lib/time";
 import { cn } from "../lib/cn";
+import { Carousel } from "./carousel";
+import { CaptionText, PostViewer, viewedOf } from "./viewer";
 
 const FOLD = 125;
 
@@ -18,7 +20,6 @@ export function FeedPreview({ post, username, avatar }: { post: Post; username: 
   const caption = post.caption;
   const folded = [...caption].length > FOLD && !more;
   const shown = folded ? [...caption].slice(0, FOLD).join("").trimEnd() : caption;
-  const parts = shown.split(/(#[\p{L}\p{N}_]+|@[A-Za-z0-9._]+)/gu);
   const mismatched = first && items.some((it) => Math.abs(it.width / it.height - ratio) > 0.02);
   return (
     <div className="mx-auto w-full max-w-[420px] overflow-hidden rounded-xl border border-zinc-800 bg-black">
@@ -28,42 +29,25 @@ export function FeedPreview({ post, username, avatar }: { post: Post; username: 
         </span>
         {username || "you"}
       </div>
-      <div className="relative bg-zinc-900" style={{ aspectRatio: String(ratio) }}>
-        {items[index] ? (
-          <img src={photoUrl(items[index])} alt={items[index].altText} className="absolute inset-0 h-full w-full object-cover" />
-        ) : (
-          <div className="absolute inset-0 flex items-center justify-center text-sm text-zinc-600">No photos yet</div>
-        )}
-        {items.length > 1 && (
-          <>
-            <span className="absolute right-2 top-2 rounded-full bg-black/60 px-2 py-0.5 text-xs text-white">
-              {index + 1}/{items.length}
-            </span>
-            {index > 0 && (
-              <button onClick={() => setIndex(index - 1)} className="absolute left-2 top-1/2 h-7 w-7 -translate-y-1/2 rounded-full bg-white/80 text-black" aria-label="Previous photo">
-                ‹
-              </button>
-            )}
-            {index < items.length - 1 && (
-              <button onClick={() => setIndex(index + 1)} className="absolute right-2 top-1/2 h-7 w-7 -translate-y-1/2 rounded-full bg-white/80 text-black" aria-label="Next photo">
-                ›
-              </button>
-            )}
-          </>
-        )}
-      </div>
-      {items.length > 1 && (
-        <div className="flex justify-center gap-1 pt-2">
-          {items.map((it, i) => (
-            <span key={it.id} className={cn("h-1.5 w-1.5 rounded-full", i === index ? "bg-sky-400" : "bg-zinc-600")} />
-          ))}
+      {items.length ? (
+        <Carousel
+          count={items.length}
+          index={Math.min(index, items.length - 1)}
+          onIndex={setIndex}
+          ratio={ratio}
+          label="Post photos"
+          slide={(i) => <img src={photoUrl(items[i]!)} alt={items[i]!.altText} draggable={false} className="absolute inset-0 h-full w-full object-cover" />}
+        />
+      ) : (
+        <div className="flex items-center justify-center bg-zinc-900 text-sm text-zinc-600" style={{ aspectRatio: String(ratio) }}>
+          No photos yet
         </div>
       )}
       <div className="px-3 pb-3 pt-2 text-sm leading-snug text-zinc-100">
         {caption ? (
           <p className="whitespace-pre-wrap break-words">
             <span className="font-semibold">{username || "you"}</span>{" "}
-            {parts.map((part, i) => (/^[#@]/.test(part) ? <span key={i} className="text-sky-300">{part}</span> : part))}
+            <CaptionText text={shown} />
             {folded && (
               <button onClick={() => setMore(true)} className="text-zinc-400">
                 … more
@@ -77,6 +61,12 @@ export function FeedPreview({ post, username, avatar }: { post: Post; username: 
       </div>
     </div>
   );
+}
+
+/** A real post's tile: the photo tidepost published it from when it still has it, else the mirrored cover. */
+function coverOf(g: GridItem, posts: Post[]): string {
+  const first = g.postId ? posts.find((p) => p.id === g.postId)?.items.find((i) => i.hasPhoto) : undefined;
+  return first ? photoUrl(first) : gridUrl(g.id);
 }
 
 /** The profile grid: planned posts on top in posting order, then the account's real posts (3:4 tiles). */
@@ -99,10 +89,12 @@ export function ProfileGrid({
     .filter((p) => p.items.some((i) => i.hasPhoto))
     .filter((p) => p.status === "approved" || p.status === "publishing" || (showDrafts && p.status === "draft") || p.id === highlight)
     .sort((a, b) => (b.scheduledAt ?? Number.MAX_SAFE_INTEGER) - (a.scheduledAt ?? Number.MAX_SAFE_INTEGER));
-  type Tile = { key: string; src: string; planned: boolean; post?: Post; multi: boolean; href?: string | null };
+  const [viewing, setViewing] = useState<string | null>(null);
+  const viewed = viewing ? grid?.items.find((g) => g.id === viewing) : undefined;
+  type Tile = { key: string; src: string; planned: boolean; post?: Post; multi: boolean };
   let tiles: Tile[] = [
     ...planned.map((p) => ({ key: p.id, src: p.items[0] ? photoUrl(p.items[0]) : "", planned: true, post: p, multi: p.items.length > 1 })),
-    ...(grid?.items ?? []).map((g) => ({ key: g.id, src: gridUrl(g.id), planned: false, multi: g.mediaType === "CAROUSEL_ALBUM", href: g.permalink })),
+    ...(grid?.items ?? []).map((g) => ({ key: g.id, src: coverOf(g, posts), planned: false, multi: g.mediaType === "CAROUSEL_ALBUM" })),
   ];
   if (compact) tiles = tiles.slice(0, 9);
   return (
@@ -126,17 +118,22 @@ export function ProfileGrid({
           </>
         );
         const cls = cn("relative block overflow-hidden bg-zinc-900", t.key === highlight && "ring-2 ring-inset ring-emerald-400");
-        return t.planned ? (
-          <button key={t.key} className={cls} style={{ aspectRatio: "3 / 4" }} onClick={() => onOpen?.(t.key)} title="Open post">
+        // Real posts open in the viewer here, not on Instagram; the viewer links there.
+        return (
+          <button
+            key={t.key}
+            type="button"
+            className={cls}
+            style={{ aspectRatio: "3 / 4" }}
+            onClick={() => (t.planned ? onOpen?.(t.key) : setViewing(t.key))}
+            title={t.planned ? "Open post" : "View post"}
+          >
             {body}
           </button>
-        ) : (
-          <a key={t.key} className={cls} style={{ aspectRatio: "3 / 4" }} href={t.href ?? undefined} target="_blank" rel="noreferrer" title="Open on Instagram">
-            {body}
-          </a>
         );
       })}
       {!tiles.length && <p className="col-span-3 py-8 text-center text-sm text-zinc-500">Nothing here yet.</p>}
+      {viewed && <PostViewer key={viewed.id} post={viewedOf(viewed, posts)} username={grid?.username ?? ""} avatar={!!grid?.avatar} onClose={() => setViewing(null)} />}
     </div>
   );
 }

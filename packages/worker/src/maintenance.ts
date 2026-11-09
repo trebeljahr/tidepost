@@ -1,6 +1,6 @@
 // Daily token refresh and the profile-grid mirror. Both run from the same cron as the publisher.
 import type { Env } from "./env";
-import { Graph, GraphError, type FetchLike } from "./graph";
+import { Graph, GraphError, type FetchLike, type MediaItem } from "./graph";
 import { deleteSetting, getAccount, getSetting, setSetting } from "./settings";
 
 const DAY = 86400;
@@ -31,7 +31,7 @@ export async function refreshTokenIfDue(env: Env, now: number, fetcher?: FetchLi
   }
 }
 
-/** Mirror avatar and the latest posts' images (no captions, no counts) for the grid preview. */
+/** Mirror avatar and the latest posts (images, carousel photos, captions; no counts) for the grid and the post viewer. */
 export async function syncGrid(env: Env, now: number, fetcher?: FetchLike, force = false): Promise<boolean> {
   const account = await getAccount(env);
   if (!account) return false;
@@ -55,14 +55,23 @@ export async function syncGrid(env: Env, now: number, fetcher?: FetchLike, force
   return true;
 }
 
-type MediaItem = { id: string; media_type: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string };
+/** A photo's address: a video's still for videos, the image itself otherwise. */
+const imageOf = (m: { media_type: string; media_url?: string; thumbnail_url?: string }): string | null =>
+  m.media_type === "VIDEO" ? (m.thumbnail_url ?? null) : (m.media_url ?? null);
+
+/** Carousel photos as stored in grid.children; null for single posts. */
+export function childrenJson(m: MediaItem): string | null {
+  const list = m.children?.data;
+  if (!list?.length) return null;
+  return JSON.stringify(list.map((c) => ({ id: c.id, mediaType: c.media_type, url: imageOf(c) })));
+}
 
 /** Insert grid rows from `start`; photo hashes come from grid_hashes, which survives re-syncs. */
 function gridInserts(env: Env, items: MediaItem[], start: number): D1PreparedStatement[] {
   return items.map((m, i) =>
     env.DB.prepare(
-      "INSERT OR IGNORE INTO grid (id, position, media_type, image_url, permalink, timestamp, dhash) VALUES (?, ?, ?, ?, ?, ?, (SELECT dhash FROM grid_hashes WHERE id = ?))",
-    ).bind(m.id, start + i, m.media_type, m.media_type === "VIDEO" ? (m.thumbnail_url ?? null) : (m.media_url ?? null), m.permalink ?? null, m.timestamp ?? null, m.id),
+      "INSERT OR IGNORE INTO grid (id, position, media_type, image_url, permalink, timestamp, caption, children, dhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT dhash FROM grid_hashes WHERE id = ?))",
+    ).bind(m.id, start + i, m.media_type, imageOf(m), m.permalink ?? null, m.timestamp ?? null, m.caption ?? null, childrenJson(m), m.id),
   );
 }
 

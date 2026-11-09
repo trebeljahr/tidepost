@@ -213,7 +213,7 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
       <div ref={sentinel} className="py-3 text-center text-xs text-zinc-500">
         {loadingMore ? "Loading older posts…" : grid?.more ? "" : grid?.items.length ? "That's every post on the profile." : ""}
       </div>
-      <p className="mt-3 text-xs text-zinc-500">Tiles are 3:4 crops, as on the profile. Green dot: scheduled; grey: draft. Your real posts link to Instagram.</p>
+      <p className="mt-3 text-xs text-zinc-500">Tiles are 3:4 crops, as on the profile. Green dot: scheduled; grey: draft. Tap a published post to see its photos and caption.</p>
     </div>
   );
 }

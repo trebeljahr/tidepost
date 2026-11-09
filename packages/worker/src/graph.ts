@@ -6,6 +6,18 @@ const RETRYABLE = new Set([1, 2, 4, 17, 32, 341, 613, 9004, 9007, 2207001, 22070
 // Token expired, revoked or missing permission.
 const AUTH_CODES = new Set([102, 190, 10, 200]);
 
+/** One post from the media list; carousels carry their photos and videos in `children`. */
+export interface MediaItem {
+  id: string;
+  media_type: string;
+  media_url?: string;
+  thumbnail_url?: string;
+  permalink?: string;
+  timestamp?: string;
+  caption?: string;
+  children?: { data?: { id: string; media_type: string; media_url?: string; thumbnail_url?: string }[] };
+}
+
 export class GraphError extends Error {
   constructor(message: string, public retryable: boolean, public code?: number, public auth = false) {
     super(message);
@@ -125,9 +137,13 @@ export class Graph {
   /** One page of the account's posts, newest first; `after` is the cursor of the next page (null at the end). */
   async mediaPage(igId: string, limit: number, after?: string) {
     const body = await this.call<{
-      data?: { id: string; media_type: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string }[];
+      data?: MediaItem[];
       paging?: { cursors?: { after?: string }; next?: string };
-    }>("GET", `${igId}/media`, { fields: "id,media_type,media_url,thumbnail_url,permalink,timestamp", limit: String(limit), after });
+    }>("GET", `${igId}/media`, {
+      fields: "id,media_type,media_url,thumbnail_url,permalink,timestamp,caption,children{id,media_type,media_url,thumbnail_url}",
+      limit: String(limit),
+      after,
+    });
     return { items: body.data ?? [], after: body.paging?.next ? (body.paging.cursors?.after ?? null) : null };
   }
 

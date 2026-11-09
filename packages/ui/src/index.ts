@@ -1,6 +1,8 @@
 export { TidepostApp, type TidepostAppProps } from "./components/app";
 export { Editor, type CaptionSlot } from "./components/editor";
 export { FeedPreview, ProfileGrid } from "./components/preview";
+export { Carousel } from "./components/carousel";
+export { PostViewer } from "./components/viewer";
 export { Calendar, GridView, Queue } from "./components/views";
 export { Settings } from "./components/settings";
 export { Guide } from "./components/guide";

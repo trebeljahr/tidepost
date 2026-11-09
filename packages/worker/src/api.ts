@@ -224,13 +224,15 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
 
   if (path === "/api/grid" && m === "GET") {
     requireScope(principal, "read");
-    const { results } = await env.DB.prepare("SELECT id, position, media_type AS mediaType, permalink, timestamp, dhash FROM grid ORDER BY position").all();
+    const { results } = await env.DB.prepare(
+      "SELECT grid.id AS id, position, media_type AS mediaType, grid.permalink AS permalink, timestamp, grid.caption AS caption, children, dhash, (SELECT posts.id FROM posts WHERE posts.ig_media_id = grid.id LIMIT 1) AS postId FROM grid ORDER BY position",
+    ).all<{ children: string | null; caption: string | null } & Record<string, unknown>>();
     return json({
       username: (await getSetting(env, "ig_username")) ?? "",
       avatar: !!(await getSetting(env, "ig_avatar")),
       syncedAt: Number((await getSetting(env, "grid_synced_at")) ?? 0),
       more: !!(await getSetting(env, "grid_after")),
-      items: results,
+      items: results.map((r) => ({ ...r, children: gridChildren(r.children) })),
     });
   }
   if (path === "/api/grid/sync" && m === "POST") {
@@ -258,7 +260,10 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
   if (gi) {
     requireScope(principal, gi[2] === "image" ? "read" : "approve");
     if (gi[2] === "image" && m === "GET") {
-      const row = await env.DB.prepare("SELECT image_url FROM grid WHERE id = ?").bind(gi[1]).first<{ image_url: string | null }>();
+      const row = await env.DB.prepare("SELECT image_url, children FROM grid WHERE id = ?").bind(gi[1]).first<{ image_url: string | null; children: string | null }>();
+      // ?n=<index> picks one photo of a carousel; without it, the cover.
+      const n = new URL(req.url).searchParams.get("n");
+      if (n !== null) return proxyImage(childUrls(row?.children ?? null)[Number(n)] ?? null);
       return proxyImage(row?.image_url ?? null);
     }
     if (gi[2] === "dhash" && m === "POST") {
@@ -595,6 +600,26 @@ async function due(env: Env, now: number): Promise<Response> {
 }
 
 const IMAGE_HOSTS = /(^|\.)(cdninstagram\.com|fbcdn\.net)$/;
+
+type StoredChild = { id: string; mediaType: string; url: string | null };
+
+function parseChildren(raw: string | null): StoredChild[] {
+  if (!raw) return [];
+  try {
+    const list: unknown = JSON.parse(raw);
+    return Array.isArray(list) ? (list as StoredChild[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Carousel photos for the UI: ids and types only; the photos load through /api/grid/:id/image?n=. */
+function gridChildren(raw: string | null): { id: string; mediaType: string }[] | null {
+  const list = parseChildren(raw);
+  return list.length ? list.map((c) => ({ id: c.id, mediaType: c.mediaType })) : null;
+}
+
+const childUrls = (raw: string | null): (string | null)[] => parseChildren(raw).map((c) => c.url);
 
 async function proxyImage(url: string | null): Promise<Response> {
   if (!url) return new Response("Not found", { status: 404 });
