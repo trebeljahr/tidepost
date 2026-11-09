@@ -23,11 +23,13 @@ function parse(hash: string): Route {
   return { view: "queue" };
 }
 
+// Below lg the sidebar lists and the grid are separate pages; from lg on the sidebar
+// (new post, queue or calendar) sits left of the grid or the open post.
 const TABS = [
-  ["queue", "Queue"],
-  ["calendar", "Calendar"],
-  ["grid", "Grid"],
-  ["settings", "Settings"],
+  ["queue", "Queue", "lg:hidden"],
+  ["calendar", "Calendar", "lg:hidden"],
+  ["grid", "Grid", "lg:hidden"],
+  ["settings", "Settings", ""],
 ] as const;
 
 export interface TidepostAppProps {
@@ -40,13 +42,18 @@ export interface TidepostAppProps {
 export function TidepostApp({ captionSlot, hostAuthenticated = false }: TidepostAppProps): ReactNode {
   const [auth, setAuth] = useState<{ signedIn: boolean; setup: SetupState } | null>(hostAuthenticated ? { signedIn: true, setup: "closed" } : null);
   const [route, setRoute] = useState<Route>({ view: "queue" });
+  const [list, setList] = useState<"queue" | "calendar">("queue");
   const [state, setState] = useState<AppState | null>(null);
   const [posts, setPosts] = useState<Post[]>([]);
   const [grid, setGrid] = useState<Grid | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    const on = () => setRoute(parse(location.hash));
+    const on = () => {
+      const r = parse(location.hash);
+      setRoute(r);
+      if (r.view === "queue" || r.view === "calendar") setList(r.view);
+    };
     on();
     window.addEventListener("hashchange", on);
     return () => window.removeEventListener("hashchange", on);
@@ -105,22 +112,38 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
   const attention = posts.filter((p) => p.status === "failed" || p.status === "needs_approval").length;
   const username = ig?.username ?? grid?.username ?? "";
 
+  const postId = route.view === "post" ? route.id : undefined;
+  const listView = route.view === "queue" || route.view === "calendar";
+  const side = route.view !== "connect";
+  const main =
+    route.view === "post" ? (
+      <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={posts} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />
+    ) : route.view === "settings" ? (
+      <Settings state={state} onChanged={refresh} pairCode={route.pairCode} />
+    ) : route.view === "guide" ? (
+      <Guide />
+    ) : route.view === "connect" ? (
+      <Connect code={route.code} />
+    ) : (
+      <GridView posts={posts} grid={grid} onOpen={open} onSynced={refresh} />
+    );
+
   return (
-    <div className="mx-auto max-w-6xl px-4 py-4">
+    <div className="mx-auto max-w-7xl px-4 py-4">
       <header className="mb-4 flex flex-wrap items-center gap-2">
         <a href={href("/")} className="mr-3 text-lg font-semibold text-zinc-100">
           tidepost
         </a>
         <nav className="flex gap-1">
-          {TABS.map(([v, label]) => (
-            <a key={v} href={href(`/${v}`)} className={cn("rounded-md px-3 py-1.5 text-sm", route.view === v ? "bg-zinc-800 text-white" : "text-zinc-400 hover:text-zinc-100")}>
+          {TABS.map(([v, label, cls]) => (
+            <a key={v} href={href(`/${v}`)} className={cn("rounded-md px-3 py-1.5 text-sm", cls, route.view === v ? "bg-zinc-800 text-white" : "text-zinc-400 hover:text-zinc-100")}>
               {label}
               {v === "queue" && attention > 0 && <span className="ml-1.5 rounded-full bg-rose-500 px-1.5 text-xs text-white">{attention}</span>}
             </a>
           ))}
         </nav>
         <span className="flex-1" />
-        <button className={btnPrimary} onClick={newPost}>
+        <button className={cn(btnPrimary, "lg:hidden")} onClick={newPost}>
           New post
         </button>
       </header>
@@ -138,14 +161,26 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
         {loadError && !error && <Notice tone="warn">{loadError}</Notice>}
       </div>
 
-      {route.view === "queue" && <Queue posts={posts} onOpen={open} />}
-      {route.view === "calendar" && <Calendar posts={posts} onOpen={open} />}
-      {route.view === "grid" && <GridView posts={posts} grid={grid} onOpen={open} onSynced={refresh} />}
-      {route.view === "settings" && <Settings state={state} onChanged={refresh} pairCode={route.pairCode} />}
-      {route.view === "guide" && <Guide />}
-      {route.view === "connect" && <Connect code={route.code} />}
-      {route.view === "post" && (
-        <Editor key={route.id} id={route.id} username={username} avatar={!!grid?.avatar} grid={grid} posts={posts} onChanged={refresh} onClose={() => go("/")} onOpen={open} captionSlot={captionSlot} />
+      {side ? (
+        <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
+          <aside className={cn("space-y-3", !listView && "hidden lg:block")}>
+            <button className={cn(btnPrimary, "hidden w-full py-2 lg:flex")} onClick={newPost}>
+              New post
+            </button>
+            <div className="hidden gap-1 text-sm lg:flex">
+              {(["queue", "calendar"] as const).map((v) => (
+                <button key={v} onClick={() => setList(v)} className={cn("flex-1 rounded-md px-2 py-1", list === v ? "bg-zinc-800 text-zinc-100" : "text-zinc-500 hover:text-zinc-300")}>
+                  {v === "queue" ? "Queue" : "Calendar"}
+                  {v === "queue" && attention > 0 && <span className="ml-1.5 rounded-full bg-rose-500 px-1.5 text-xs text-white">{attention}</span>}
+                </button>
+              ))}
+            </div>
+            {list === "calendar" ? <Calendar posts={posts} active={postId} onOpen={open} /> : <Queue posts={posts} active={postId} onOpen={open} />}
+          </aside>
+          <main className={cn("min-w-0", listView && "hidden lg:block")}>{main}</main>
+        </div>
+      ) : (
+        main
       )}
     </div>
   );

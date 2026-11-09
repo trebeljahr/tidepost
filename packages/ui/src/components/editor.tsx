@@ -322,7 +322,7 @@ export function Editor({
     });
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_420px]">
+    <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_420px]">
       <div className="space-y-4">
         <div className="flex items-center gap-3">
           <button className={btn} onClick={onClose}>
