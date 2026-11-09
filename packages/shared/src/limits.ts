@@ -9,6 +9,8 @@ export const MAX_BYTES = 8 * 1024 * 1024;
 export const MAX_ORIGINAL_BYTES = 25 * 1024 * 1024;
 export const MIN_WIDTH = 320;
 export const MAX_WIDTH = 1440;
+// People tags (MAX_USER_TAGS, MAX_USERNAME) live in people.ts: the client bundles these files
+// from source, where one shared file cannot import another at runtime.
 
 export const ASPECTS = {
   "4:5": 4 / 5,

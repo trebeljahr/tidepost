@@ -180,6 +180,21 @@ describe("offline queue", () => {
     expect(server[0]!.caption).toBe("old");
   });
 
+  it("shows tags placed offline on a queued photo and dismissed people suggestions", async () => {
+    const store = memoryStore();
+    const ph = photo("new");
+    const server: Post[] = [{ ...localPost("p1", 0), version: 2, peopleSuggestion: [{ username: "ana" }] }];
+    await enqueue(store, "p1", 2, ph);
+    await enqueue(store, "p1", 2, { kind: "patch", body: { tags: { [ph.itemId]: [{ username: "ana", x: 0.4, y: 0.6 }] }, clearPeopleSuggestion: true } });
+    const view = overlay(server, await store.list(), {});
+    expect(view[0]!.items[0]!.userTags).toEqual([{ username: "ana", x: 0.4, y: 0.6 }]);
+    expect(view[0]!.peopleSuggestion).toBeNull();
+    // Once the photo has its server id, the queued tags follow it there.
+    const synced: Post[] = [{ ...server[0]!, items: [{ ...view[0]!.items[0]!, id: "srv-item", userTags: [] }] }];
+    const later = overlay(synced, (await store.list()).filter((e) => e.op.kind === "patch"), { [ph.itemId]: "srv-item" });
+    expect(later[0]!.items[0]!.userTags).toEqual([{ username: "ana", x: 0.4, y: 0.6 }]);
+  });
+
   it("shows one post with only its own queued edits, even while a new draft waits", async () => {
     const store = memoryStore();
     const id = localId();

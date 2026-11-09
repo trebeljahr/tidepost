@@ -1,6 +1,7 @@
 // Publishes approved posts. Runs from the every-minute cron. Each tick moves each due post
 // at most a few steps and saves state after every Graph call, so a crash or a free-plan
 // limit never publishes a post twice.
+import { readTags } from "@starter/shared/people";
 import type { Env } from "./env";
 import { Graph, GraphError, type FetchLike } from "./graph";
 import { signedMediaUrl } from "./media";
@@ -33,6 +34,7 @@ export interface ItemRow {
   position: number;
   kv_key: string | null;
   alt_text: string;
+  user_tags: string | null;
   container_id: string | null;
   child_ready: number;
   uploaded_at: number;
@@ -105,7 +107,7 @@ async function advance(env: Env, graph: Graph, igId: string, origin: string, pos
     if (graph.calls + n > CALL_BUDGET) throw new OutOfBudget();
   };
   const { results: items } = await env.DB.prepare(
-    "SELECT id, position, kv_key, alt_text, container_id, child_ready, uploaded_at FROM items WHERE post_id = ? ORDER BY position",
+    "SELECT id, position, kv_key, alt_text, user_tags, container_id, child_ready, uploaded_at FROM items WHERE post_id = ? ORDER BY position",
   )
     .bind(post.id)
     .all<ItemRow>();
@@ -140,7 +142,7 @@ async function advance(env: Env, graph: Graph, igId: string, origin: string, pos
   if (post.step === "children" && single) {
     budget(1);
     const url = await signedMediaUrl(env, origin, items[0].id, now);
-    const cid = await graph.createImage(igId, url, { caption: post.caption, altText: items[0].alt_text });
+    const cid = await graph.createImage(igId, url, { caption: post.caption, altText: items[0].alt_text, userTags: readTags(items[0].user_tags) });
     await setStep(env, post, now, "poll", cid);
     return "waiting"; // poll next tick (Meta asks for at most one status call per minute)
   }
@@ -150,7 +152,7 @@ async function advance(env: Env, graph: Graph, igId: string, origin: string, pos
       if (it.container_id) continue;
       budget(1);
       const url = await signedMediaUrl(env, origin, it.id, now);
-      it.container_id = await graph.createImage(igId, url, { altText: it.alt_text, carouselItem: true });
+      it.container_id = await graph.createImage(igId, url, { altText: it.alt_text, carouselItem: true, userTags: readTags(it.user_tags) });
       await env.DB.prepare("UPDATE items SET container_id = ? WHERE id = ?").bind(it.container_id, it.id).run();
     }
     await setStep(env, post, now, "children_poll", null);

@@ -124,6 +124,7 @@ function mapBody(body: PatchBody, resolve: (id: string) => string): PatchBody {
     ...body,
     order: body.order?.map(resolve),
     alt: body.alt ? Object.fromEntries(Object.entries(body.alt).map(([k, v]) => [resolve(k), v])) : undefined,
+    tags: body.tags ? Object.fromEntries(Object.entries(body.tags).map(([k, v]) => [resolve(k), v])) : undefined,
   };
 }
 

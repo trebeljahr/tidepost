@@ -1,4 +1,5 @@
 // Instagram API with Instagram Login (graph.instagram.com). Token goes in a Bearer header.
+import type { UserTag } from "@starter/shared/people";
 import { redact } from "./util";
 
 // Graph error codes worth another attempt later (throttling, transient, media not ready).
@@ -88,8 +89,13 @@ export class Graph {
     });
   }
 
-  async createImage(igId: string, imageUrl: string, opts: { caption?: string; altText?: string; carouselItem?: boolean }) {
-    const params: Record<string, string | undefined> = { image_url: imageUrl, alt_text: opts.altText || undefined };
+  /** An image container. `userTags` go on the image itself: the single photo, or each carousel child. */
+  async createImage(igId: string, imageUrl: string, opts: { caption?: string; altText?: string; carouselItem?: boolean; userTags?: UserTag[] }) {
+    const params: Record<string, string | undefined> = {
+      image_url: imageUrl,
+      alt_text: opts.altText || undefined,
+      user_tags: opts.userTags?.length ? JSON.stringify(opts.userTags) : undefined,
+    };
     if (opts.carouselItem) params.is_carousel_item = "true";
     else params.caption = opts.caption ?? "";
     const body = await this.call<{ id: string }>("POST", `${igId}/media`, params);

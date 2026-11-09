@@ -29,7 +29,7 @@ export async function storeAccount(env: Env, token: string, me: { user_id: strin
   };
   const stmts = Object.entries(rows).map(([k, v]) => env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(k, v));
   stmts.push(env.DB.prepare("DELETE FROM settings WHERE key IN ('ig_refresh_error','ig_refresh_tried_at','ig_avatar')"));
-  if (previous && previous !== String(me.user_id)) stmts.push(env.DB.prepare("DELETE FROM grid"), env.DB.prepare("DELETE FROM grid_hashes"));
+  if (previous && previous !== String(me.user_id)) stmts.push(env.DB.prepare("DELETE FROM grid"), env.DB.prepare("DELETE FROM grid_hashes"), env.DB.prepare("DELETE FROM grid_mentions"));
   await env.DB.batch(stmts);
 }
 
@@ -111,6 +111,7 @@ async function forgetIfOwner(env: Env, userId: string | undefined): Promise<void
     env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%' OR key = 'grid_after'"),
     env.DB.prepare("DELETE FROM grid"),
     env.DB.prepare("DELETE FROM grid_hashes"),
+    env.DB.prepare("DELETE FROM grid_mentions"),
   ]);
 }
 

@@ -1,3 +1,5 @@
+import type { PeopleSuggestionEntry, UserTag } from "@starter/shared/people";
+
 export interface Item {
   id: string;
   position: number;
@@ -13,6 +15,8 @@ export interface Item {
   cropOffset: number | null;
   /** Alt text a helper proposed, shown next to the input until used or dismissed (older Workers leave it out). */
   altSuggestion?: string | null;
+  /** People tagged on this photo; Instagram shows them on it. Older Workers leave it out. */
+  userTags?: UserTag[];
 }
 
 export type Status = "draft" | "approved" | "publishing" | "published" | "failed" | "needs_approval";
@@ -24,6 +28,8 @@ export interface Post {
   suggestion: string | null;
   /** The latest caption suggestion, kept after it is taken or dismissed (to flag unedited AI text). */
   lastSuggestion: string | null;
+  /** People a paired helper or app thinks were there; shown as tags to place, never applied by itself. */
+  peopleSuggestion?: PeopleSuggestionEntry[] | null;
   aspect: "4:5" | "1:1" | "1.91:1";
   scheduledAt: number | null;
   version: number;

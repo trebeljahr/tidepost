@@ -14,6 +14,7 @@
  */
 
 import type { Aspect } from "@starter/shared/limits";
+import type { UserTag } from "@starter/shared/people";
 import type { Item, Post } from "../api";
 
 export const LOCAL_PREFIX = "local-";
@@ -26,9 +27,12 @@ export interface PatchBody {
   aspect?: Aspect;
   order?: string[];
   alt?: Record<string, string>;
+  /** Each photo's full list of tags, by item id. */
+  tags?: Record<string, UserTag[]>;
   clearSuggestion?: boolean;
   /** Item ids whose alt-text suggestion is dismissed. */
   dismissAlt?: string[];
+  clearPeopleSuggestion?: boolean;
 }
 
 export type Op =
@@ -252,6 +256,14 @@ function applyPatch(post: Post, body: PatchBody, resolve: (id: string) => string
   if (body.scheduledAt !== undefined) next.scheduledAt = body.scheduledAt;
   if (body.aspect) next.aspect = body.aspect;
   if (body.clearSuggestion) next.suggestion = null;
+  if (body.clearPeopleSuggestion) next.peopleSuggestion = null;
+  if (body.tags) {
+    const tags = body.tags;
+    next.items = next.items.map((it) => {
+      const list = tags[it.id] ?? Object.entries(tags).find(([k]) => resolve(k) === it.id)?.[1];
+      return list === undefined ? it : { ...it, userTags: list };
+    });
+  }
   if (body.alt) {
     const alt = body.alt;
     next.items = next.items.map((it) => {
@@ -300,7 +312,7 @@ export function overlay(posts: Post[], entries: Entry[], ids: Record<string, str
         ...post,
         items: [
           ...post.items,
-          { id: op.itemId, position: post.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset },
+          { id: op.itemId, position: post.items.length, width: op.width, height: op.height, bytes: op.jpeg.size, altText: op.alt, dhash: op.dhash, hasPhoto: true, original: null, cropOffset: op.offset, userTags: [] },
         ],
       };
     }

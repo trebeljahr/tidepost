@@ -7,7 +7,7 @@ Self-hosted Instagram scheduler that runs on your own Cloudflare account.
 - **Worker:** `packages/worker` — Cloudflare Worker (API, passkeys via @simplewebauthn/server, cron publisher, token refresh, grid mirror), D1 migrations in `packages/worker/migrations`, KV for photos. Root `wrangler.jsonc` deploys it with the client export as static assets.
 - **UI:** `packages/ui` — React components (`TidepostApp`, `setApiBase`) so other apps can embed the same UI. Tailwind classes; hosts add `@source` for `packages/ui/src`. Offline layer in `packages/ui/src/lib/offline` (IndexedDB read cache + write queue; edits carry `ifVersion` so a changed post answers 409 instead of being overwritten).
 - **Frontend host:** `packages/client` — Next.js static export (`packages/client/out`) that renders `TidepostApp`.
-- **Shared:** `packages/shared` — Instagram limits used by UI and Worker (`src/limits.ts`).
+- **Shared:** `packages/shared` — Instagram limits used by UI and Worker (`src/limits.ts`), people tags, the people list ranking and people suggestions (`src/people.ts`).
 - **Scripts:** `scripts/deploy.mjs` (deploy, then remote D1 migrations; optional custom domain from `TIDEPOST_DOMAIN` / `.deploy.env`), `scripts/write-version-json.mjs` (build info for the stale-tab check), `scripts/write-sw.mjs` (service worker from `scripts/sw-template.js`, with this build's files to keep offline).
 - **Project page:** `site/` — static HTML/CSS for tidepost.dev, its own assets-only Worker (`site/wrangler.jsonc`), deployed apart from the app by `pnpm run site:deploy` (`SITE_DOMAIN` in `.deploy.env`). No scripts, no cookies, no third-party requests (CSP enforces it). Copy follows the vault's copywriting rules; screenshots come from a local seeded app.
 - **MCP server:** `packages/mcp` — `npx tidepost-mcp <url>` (stdio), plain Node + sharp. Pairs for `read drafts`; tools create drafts from local photos, ingest folders, attach suggestions. Never writes `caption`, approves or publishes. Tests run against a fake tidepost.
@@ -19,6 +19,7 @@ Rules that keep the open-source version clean:
 - No telemetry, analytics or update checks. The Worker talks only to graph.instagram.com and Instagram's image CDN.
 - Tokens approve or publish only with the opt-in `approve` scope, which only a passkey session can create. No token can change Instagram settings, passkeys or tokens.
 - AI suggestions: off by default, provider chosen per browser. A BYOK key stays in the browser and calls go browser → provider, never through the Worker. Output only lands in `posts.suggestion` or next to alt-text inputs; never auto-applied. The approve step flags an unedited suggested caption (`last_suggestion`). Only a passkey session can pair a helper.
+- People: autocomplete reads only this instance's own data (tags, its own captions, usernames in the mirrored grid captions). Outside sources (contacts, followers, faces) stay out of the Worker; a helper or app may attach `people_suggestion`, which is never applied by itself.
 - Nothing specific to one person's instance (its URL, account IDs, private tools or notes) goes into this repo. Other apps integrate through the API and `packages/ui` slots.
 
 ## How to Run

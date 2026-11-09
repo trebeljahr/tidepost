@@ -11,6 +11,7 @@ import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
 import { FeedPreview, ProfileGrid } from "./preview";
 import { AltSuggestion, SuggestBar, SuggestingLine, SuggestionView } from "./suggest";
+import { PeopleSuggestionBar, TagPhoto, TagSummary, suggestedFor, usePeople } from "./people";
 import { toast } from "sonner";
 import { showError, showWarning } from "../lib/toast";
 import { Card, Chip, Notice, btn, btnDanger, btnPrimary, iconBtn, input } from "./ui";
@@ -458,6 +459,9 @@ export function Editor({
   const [confirmDelete, setConfirmDelete] = useState(false);
   /** The photo whose crop is open, from its original. */
   const [cropping, setCropping] = useState<string | null>(null);
+  /** The photo whose people tags are open. */
+  const [tagging, setTagging] = useState<string | null>(null);
+  const people = usePeople();
   /** Alt text proposals by item id, shown next to the inputs until used or dismissed. */
   const [altSuggest, setAltSuggest] = useState<Record<string, string>>({});
 
@@ -517,6 +521,7 @@ export function Editor({
 
   const editable = ["draft", "approved", "failed", "needs_approval"].includes(post.status);
   const cropItem = post.items.find((it) => it.id === cropping && it.original && it.hasPhoto);
+  const tagItem = post.items.find((it) => it.id === tagging);
   const stats = captionStats(caption);
   const dirty = caption !== post.caption || fromLocalInput(when) !== post.scheduledAt;
   const unedited = sameCaption(caption, post.lastSuggestion);
@@ -607,6 +612,7 @@ export function Editor({
               </button>
             ))}
           </div>
+          {editable && post.items.length > 0 && <PeopleSuggestionBar entries={post.peopleSuggestion ?? []} onDismiss={() => patch({ clearPeopleSuggestion: true })} />}
           {post.items.length > 0 && (
             <div className="mb-3 space-y-2">
               {post.items.map((it, i) => (
@@ -636,12 +642,23 @@ export function Editor({
                         }}
                       />
                     )}
+                    <TagSummary tags={it.userTags ?? []} />
                     <p className="mt-1 text-xs text-zinc-500">
                       {i + 1}. {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
                     </p>
                   </div>
                   {editable && (
                     <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
+                      {it.hasPhoto && (
+                        <button
+                          className={cn(iconBtn, "w-auto px-2 text-xs", tagging === it.id ? "text-emerald-300" : "text-zinc-400")}
+                          disabled={!!busy}
+                          aria-label={`Tag people on photo ${i + 1}`}
+                          onClick={() => setTagging(tagging === it.id ? null : it.id)}
+                        >
+                          people{it.userTags?.length ? ` ${it.userTags.length}` : ""}
+                        </button>
+                      )}
                       {it.original && it.hasPhoto && sync.online && (
                         <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
                           crop
@@ -666,6 +683,18 @@ export function Editor({
                   )}
                 </div>
               ))}
+              {tagItem && (
+                <TagPhoto
+                  key={tagItem.id}
+                  item={tagItem}
+                  people={people}
+                  suggested={suggestedFor(post, tagItem)}
+                  editable={editable}
+                  busy={!!busy}
+                  onChange={(tags) => void patch({ tags: { [tagItem.id]: tags } })}
+                  onClose={() => setTagging(null)}
+                />
+              )}
               {editable && cropItem && <Recropper key={cropItem.id} item={cropItem} aspect={post.aspect} onSaved={accept} onClose={() => setCropping(null)} />}
             </div>
           )}

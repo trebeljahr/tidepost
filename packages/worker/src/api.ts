@@ -1,4 +1,5 @@
 import { MAX_ALT, MAX_BYTES, MAX_ITEMS, MAX_ORIGINAL_BYTES, isAspect, postProblems } from "@starter/shared/limits";
+import { type PersonSeen, cleanPeopleSuggestion, mentionsIn, parseTags, rankPeople, readTags } from "@starter/shared/people";
 import { type Principal, authenticate, hasScope, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { Graph, GraphError } from "./graph";
@@ -17,6 +18,7 @@ interface PostDb {
   caption: string;
   suggestion: string | null;
   last_suggestion: string | null;
+  people_suggestion: string | null;
   aspect: string;
   scheduled_at: number | null;
   version: number;
@@ -44,6 +46,7 @@ interface ItemDb {
   original_bytes: number | null;
   crop_offset: number | null;
   alt_suggestion: string | null;
+  user_tags: string | null;
 }
 
 type Open = { mode: string; status: "queued" | "working" }[];
@@ -60,7 +63,7 @@ async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> 
   const map = new Map<string, ItemDb[]>();
   if (!ids.length) return map;
   const { results } = await env.DB.prepare(
-    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, alt_suggestion FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
+    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, alt_suggestion, user_tags FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
   )
     .bind(...ids)
     .all<ItemDb>();
@@ -79,6 +82,7 @@ function present(p: PostDb, items: ItemDb[], open: Open = []) {
     caption: p.caption,
     suggestion: p.suggestion,
     lastSuggestion: p.last_suggestion,
+    peopleSuggestion: readPeopleSuggestion(p.people_suggestion),
     aspect: p.aspect,
     scheduledAt: p.scheduled_at,
     version: p.version,
@@ -101,11 +105,22 @@ function present(p: PostDb, items: ItemDb[], open: Open = []) {
       original: i.original_key ? { type: i.original_type ?? "image/jpeg", bytes: i.original_bytes ?? 0 } : null,
       cropOffset: i.crop_offset,
       altSuggestion: i.alt_suggestion,
+      userTags: readTags(i.user_tags),
     })),
     /** Suggestion requests a helper has not answered yet: queued (waiting for a helper) or working. */
     suggesting: open,
     problems: postProblems(p.caption, items),
   };
+}
+
+function readPeopleSuggestion(json: string | null) {
+  if (!json) return null;
+  try {
+    const list = JSON.parse(json);
+    return Array.isArray(list) && list.length ? list : null;
+  } catch {
+    return null;
+  }
 }
 
 async function postResponse(env: Env, id: string): Promise<Response> {
@@ -211,6 +226,11 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     return postResponse(env, id);
   }
 
+  if (path === "/api/people" && m === "GET") {
+    requireScope(principal, "read");
+    return people(env, now);
+  }
+
   if (path === "/api/hashes" && m === "GET") {
     requireScope(principal, "read");
     const { results: own } = await env.DB.prepare(
@@ -302,6 +322,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%' OR key = 'grid_after'"),
       env.DB.prepare("DELETE FROM grid"),
       env.DB.prepare("DELETE FROM grid_hashes"),
+      env.DB.prepare("DELETE FROM grid_mentions"),
     ]);
     return json({ ok: true });
   }
@@ -338,6 +359,16 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       const text = suggestion ? String(suggestion).slice(0, 5000) : null;
       // last_suggestion survives a dismissal so the approve step can still tell an unedited suggestion.
       await env.DB.prepare("UPDATE posts SET suggestion = ?, last_suggestion = COALESCE(?, last_suggestion), updated_at = ? WHERE id = ?").bind(text, text, now, id).run();
+      return postResponse(env, id);
+    }
+    if (action === "people-suggestion" && m === "PUT") {
+      // Apps with `drafts` and paired helpers with `suggest` may attach people; neither can tag anyone.
+      if (!hasScope(principal, "drafts") && !hasScope(principal, "suggest")) throw new HttpError(403, 'API token lacks the "drafts" or "suggest" scope.');
+      const { people: raw } = await readJson<{ people?: unknown }>(req);
+      await loadPost(env, id);
+      const ids = ((await itemsOf(env, [id])).get(id) ?? []).map((i) => i.id);
+      const list = cleanPeopleSuggestion(raw, ids);
+      await env.DB.prepare("UPDATE posts SET people_suggestion = ?, updated_at = ? WHERE id = ?").bind(list.length ? JSON.stringify(list) : null, now, id).run();
       return postResponse(env, id);
     }
     // Approving and publishing need a signed-in person, or a token they created with the opt-in "approve" scope.
@@ -406,8 +437,10 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
     scheduledAt?: number | null;
     order?: string[];
     alt?: Record<string, string>;
+    tags?: Record<string, unknown>;
     clearSuggestion?: boolean;
     dismissAlt?: unknown;
+    clearPeopleSuggestion?: boolean;
     ifVersion?: number;
   }>(req);
   assertVersion(p, body.ifVersion);
@@ -421,7 +454,16 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
     if (body.scheduledAt !== null && !Number.isFinite(body.scheduledAt)) throw new HttpError(400, "scheduledAt must be unix seconds or null.");
     stmts.push(env.DB.prepare("UPDATE posts SET scheduled_at = ? WHERE id = ?").bind(body.scheduledAt, id));
   }
-  if (body.clearSuggestion) stmts.push(env.DB.prepare("UPDATE posts SET suggestion = NULL WHERE id = ?").bind(id));
+  // Dismissals are not content edits: they are counted apart and do not drop an approval.
+  let dismissals = 0;
+  if (body.clearSuggestion) {
+    stmts.push(env.DB.prepare("UPDATE posts SET suggestion = NULL WHERE id = ?").bind(id));
+    dismissals++;
+  }
+  if (body.clearPeopleSuggestion) {
+    stmts.push(env.DB.prepare("UPDATE posts SET people_suggestion = NULL WHERE id = ?").bind(id));
+    dismissals++;
+  }
   if (Array.isArray(body.order)) {
     body.order.forEach((itemId, i) => {
       stmts.push(env.DB.prepare("UPDATE items SET position = ? WHERE id = ? AND post_id = ?").bind(i, itemId, id));
@@ -439,11 +481,21 @@ async function patchPost(env: Env, req: Request, id: string, now: number): Promi
   // Dismissing alt-text suggestions, like a caption suggestion, is not a content edit.
   const dismissed = Array.isArray(body.dismissAlt) ? body.dismissAlt.filter((x): x is string => typeof x === "string") : [];
   for (const itemId of dismissed) stmts.push(env.DB.prepare("UPDATE items SET alt_suggestion = NULL WHERE id = ? AND post_id = ?").bind(itemId, id));
+  if (body.tags && typeof body.tags === "object") {
+    for (const [itemId, raw] of Object.entries(body.tags)) {
+      let tags: ReturnType<typeof parseTags>;
+      try {
+        tags = parseTags(raw);
+      } catch (e) {
+        throw new HttpError(400, (e as Error).message);
+      }
+      stmts.push(env.DB.prepare("UPDATE items SET user_tags = ? WHERE id = ? AND post_id = ?").bind(tags.length ? JSON.stringify(tags) : null, itemId, id));
+    }
+  }
   if (stmts.length) {
     await env.DB.batch(stmts);
     if (body.order) await renumber(env, id);
-    // A suggestion dismissal alone is not a content edit.
-    const contentChanged = stmts.length > (body.clearSuggestion ? 1 : 0) + dismissed.length;
+    const contentChanged = stmts.length > dismissals + dismissed.length;
     if (contentChanged) await bump(env, id, now);
   }
   return postResponse(env, id);
@@ -581,6 +633,29 @@ async function state(env: Env, principal: Principal, now: number, origin: string
     storage: await storageUse(env),
     now,
   });
+}
+
+/**
+ * The people list for autocomplete, from this instance's own data only: people tagged on its
+ * photos, @mentions in its captions, and @mentions in the captions of the account's posts on
+ * Instagram (grid_mentions). The account itself is left out.
+ */
+async function people(env: Env, now: number): Promise<Response> {
+  const seen: PersonSeen[] = [];
+  const { results: tagged } = await env.DB.prepare(
+    "SELECT items.user_tags AS tags, COALESCE(posts.published_at, posts.scheduled_at, posts.updated_at) AS at FROM items JOIN posts ON posts.id = items.post_id WHERE items.user_tags IS NOT NULL",
+  ).all<{ tags: string; at: number }>();
+  for (const r of tagged) for (const t of readTags(r.tags)) seen.push({ username: t.username, at: r.at, kind: "tag" });
+  // Published posts are on Instagram too; grid_mentions has their captions' mentions already.
+  const { results: captions } = await env.DB.prepare(
+    "SELECT caption, ig_media_id AS media, COALESCE(published_at, scheduled_at, updated_at) AS at FROM posts WHERE caption LIKE '%@%'",
+  ).all<{ caption: string; media: string | null; at: number }>();
+  const { results: mirrored } = await env.DB.prepare("SELECT media_id AS media, username, at FROM grid_mentions").all<{ media: string; username: string; at: number }>();
+  const inGrid = new Set(mirrored.map((r) => r.media));
+  for (const r of captions) if (!r.media || !inGrid.has(r.media)) for (const u of mentionsIn(r.caption)) seen.push({ username: u, at: r.at, kind: "mention" });
+  for (const r of mirrored) seen.push({ username: r.username, at: r.at, kind: "mention" });
+  const own = await getSetting(env, "ig_username");
+  return json({ people: rankPeople(seen, now, own ? [own] : []).slice(0, 300) });
 }
 
 async function due(env: Env, now: number): Promise<Response> {

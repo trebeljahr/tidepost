@@ -1,4 +1,5 @@
 // Daily token refresh and the profile-grid mirror. Both run from the same cron as the publisher.
+import { mentionsIn } from "@starter/shared/people";
 import type { Env } from "./env";
 import { Graph, GraphError, type FetchLike, type MediaItem } from "./graph";
 import { deleteSetting, getAccount, getSetting, setSetting } from "./settings";
@@ -66,13 +67,20 @@ export function childrenJson(m: MediaItem): string | null {
   return JSON.stringify(list.map((c) => ({ id: c.id, mediaType: c.media_type, url: imageOf(c) })));
 }
 
-/** Insert grid rows from `start`; photo hashes come from grid_hashes, which survives re-syncs. */
+/**
+ * Insert grid rows from `start`; photo hashes come from grid_hashes, which survives re-syncs.
+ * The usernames each caption @mentions also go to grid_mentions, which survives re-syncs, for the people list.
+ */
 function gridInserts(env: Env, items: MediaItem[], start: number): D1PreparedStatement[] {
-  return items.map((m, i) =>
-    env.DB.prepare(
-      "INSERT OR IGNORE INTO grid (id, position, media_type, image_url, permalink, timestamp, caption, children, dhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT dhash FROM grid_hashes WHERE id = ?))",
-    ).bind(m.id, start + i, m.media_type, imageOf(m), m.permalink ?? null, m.timestamp ?? null, m.caption ?? null, childrenJson(m), m.id),
-  );
+  return items.flatMap((m, i) => {
+    const at = m.timestamp ? Math.floor(Date.parse(m.timestamp) / 1000) || 0 : 0;
+    return [
+      env.DB.prepare(
+        "INSERT OR IGNORE INTO grid (id, position, media_type, image_url, permalink, timestamp, caption, children, dhash) VALUES (?, ?, ?, ?, ?, ?, ?, ?, (SELECT dhash FROM grid_hashes WHERE id = ?))",
+      ).bind(m.id, start + i, m.media_type, imageOf(m), m.permalink ?? null, m.timestamp ?? null, m.caption ?? null, childrenJson(m), m.id),
+      ...mentionsIn(m.caption ?? "").map((u) => env.DB.prepare("INSERT OR IGNORE INTO grid_mentions (media_id, username, at) VALUES (?, ?, ?)").bind(m.id, u, at)),
+    ];
+  });
 }
 
 /** Load the next page of older posts into the grid mirror. Returns the new rows; done when there are no more. */

@@ -2,6 +2,7 @@
 // Ollama, a paired helper) uses the same words and the same JSON shape, so results look alike
 // whichever one the person turns on. The output is only ever a suggestion: it lands in the post's
 // `suggestion` field or next to the alt-text inputs, and a person decides what to take.
+import type { PeopleSuggestionEntry } from "./people.js";
 
 export const SUGGEST_MODES = ["review", "alt", "draft"] as const;
 export type SuggestMode = (typeof SUGGEST_MODES)[number];
@@ -35,6 +36,12 @@ export interface SuggestResult {
   notes?: string[];
   /** Proposed alt text per item id. */
   alt?: Record<string, string>;
+  /**
+   * Optional, in any mode: people a helper thinks were there (from its own sources, such as a
+   * calendar). Shown in the editor as tags to place; never added by themselves. The Worker
+   * checks them with cleanPeopleSuggestion (people.ts) and stores them apart from the result.
+   */
+  people?: PeopleSuggestionEntry[];
 }
 
 export const SUGGEST_SYSTEM =
@@ -88,6 +95,11 @@ const MAX_SUGGESTED_ALT = 1000;
  * Keeps only the fields the mode asks for and only alt text for known photos.
  */
 export function parseSuggestion(text: string, mode: SuggestMode, photoIds: string[]): SuggestResult {
+  return cleanSuggestion(jsonObjectIn(text), mode, photoIds);
+}
+
+/** The JSON object in a model's answer, maybe wrapped in a code fence or prose. */
+export function jsonObjectIn(text: string): Record<string, unknown> {
   const start = text.indexOf("{");
   const end = text.lastIndexOf("}");
   if (start < 0 || end <= start) throw new Error("The model did not answer with JSON.");
@@ -98,7 +110,7 @@ export function parseSuggestion(text: string, mode: SuggestMode, photoIds: strin
     throw new Error("The model's answer was not valid JSON.");
   }
   if (!raw || typeof raw !== "object") throw new Error("The model's answer was not a JSON object.");
-  return cleanSuggestion(raw as Record<string, unknown>, mode, photoIds);
+  return raw as Record<string, unknown>;
 }
 
 /** Validate a result object (from a model or a helper) against the mode. */

@@ -3,9 +3,11 @@
 //
 // What a helper can do is deliberately small: with the `suggest` scope it can take queued requests,
 // download that post's photos through expiring links, and write back one result per request. The
-// result lands in the post's `suggestion` field (caption) or is returned to the editor (alt text).
+// result lands in the post's `suggestion` field (caption) or is returned to the editor (alt text);
+// people it names land in `people_suggestion`.
 // It never changes the caption or alt text itself, and it can never approve or publish.
-import { type SuggestMode, SUGGEST_SYSTEM, cleanSuggestion, isSuggestMode, parseSuggestion, sameCaption, suggestPrompt, suggestSchema } from "@starter/shared/suggest";
+import { cleanPeopleSuggestion } from "@starter/shared/people";
+import { type SuggestMode, SUGGEST_SYSTEM, cleanSuggestion, isSuggestMode, jsonObjectIn, sameCaption, suggestPrompt, suggestSchema } from "@starter/shared/suggest";
 import { type Principal, SCOPES, type Scope, authenticate, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { signedMediaUrl } from "./media";
@@ -365,14 +367,11 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
       const ids = items.map((i) => i.id);
       let result: ReturnType<typeof cleanSuggestion>;
       try {
-        result =
-          typeof body.text === "string"
-            ? parseSuggestion(body.text, row.mode, ids)
-            : body.result && typeof body.result === "object"
-              ? cleanSuggestion(body.result, row.mode, ids)
-              : (() => {
-                  throw new Error("Send text, result or error.");
-                })();
+        const raw = typeof body.text === "string" ? jsonObjectIn(body.text) : body.result && typeof body.result === "object" ? body.result : null;
+        if (!raw) throw new Error("Send text, result or error.");
+        result = cleanSuggestion(raw, row.mode, ids);
+        const people = cleanPeopleSuggestion(raw.people, ids);
+        if (people.length) result.people = people;
       } catch (e) {
         const msg = (e as Error).message;
         await env.DB.prepare("UPDATE suggest_requests SET status = 'failed', error = ?, finished_at = ? WHERE id = ?").bind(msg, now, row.id).run();
@@ -384,6 +383,8 @@ export async function handleSuggest(env: Env, req: Request, path: string): Promi
       // changes nothing leaves no suggestion behind, so the person's own words are never marked as AI text.
       for (const [itemId, text] of Object.entries(result.alt ?? {})) stmts.push(env.DB.prepare("UPDATE items SET alt_suggestion = ? WHERE id = ? AND post_id = ?").bind(text, itemId, row.post_id));
       if (result.caption && !sameCaption(result.caption, row.caption ?? current?.caption)) stmts.push(env.DB.prepare("UPDATE posts SET suggestion = ?, last_suggestion = ?, updated_at = ? WHERE id = ?").bind(result.caption, result.caption, now, row.post_id));
+      // People the helper names are kept as a suggestion next to the photos; nobody is tagged by it.
+      if (result.people?.length) stmts.push(env.DB.prepare("UPDATE posts SET people_suggestion = ?, updated_at = ? WHERE id = ?").bind(JSON.stringify(result.people), now, row.post_id));
       await env.DB.batch(stmts);
       return json({ ok: true });
     }

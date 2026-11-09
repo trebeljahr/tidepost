@@ -8,6 +8,7 @@ Schedule Instagram posts from your own Cloudflare account. No subscription, no t
 - **Prepare**: drop in up to 20 photos, crop each one to 4:5, 1:1 or 1.91:1 in the browser, reorder them and add alt text. tidepost keeps a copy of each photo (1350 px on the short side, enough for a full 1080 px crop in every shape) until the post is published, so you can move a crop or change the shape later without picking the files again.
 - **Check**: see the post as it will look in the feed, and see where it lands on your profile grid among your real posts.
 - **Approve**: nothing goes out until you approve it. Any edit after approval removes the approval.
+- **Tag people**: tap a photo where someone is and type or pick their username. Each photo of a carousel has its own tags. Suggestions come from the people you tagged or @mentioned before, newest and most frequent first.
 - **Avoid repeats**: tidepost warns when a photo looks like one you already queued or posted.
 - **Stay within limits**: the caption editor counts characters (2,200), hashtags (30) and @mentions (20) and blocks approval past them.
 - **Get suggestions (optional, off by default)**: a review of your caption, alt text from the photos, or a draft. You choose who runs the model: your own Anthropic key, Chrome's on-device model, Ollama on your computer, or a paired helper that uses your Claude Code login. A suggestion appears next to your text and changes nothing until you take it.
@@ -143,6 +144,12 @@ curl -X PUT -H "Authorization: Bearer $TOKEN" -H "content-type: application/json
 
 A suggestion shows up in the editor next to your caption. It is only used if you take it.
 
+People tags are part of `PATCH /api/posts/<id>` (`approve` scope): `{"tags": {"<item id>": [{"username": "ana", "x": 0.4, "y": 0.6}]}}` replaces that photo's tags. `x` and `y` run from 0 to 1, from the photo's top left, as Instagram expects. A photo holds 20 tags at most. Instagram refuses the post if a tagged username does not exist. Collaborators are not supported: Meta offers them only for the Instagram API with Facebook Login.
+
+`GET /api/people` (`read`) lists the usernames this account tagged or @mentioned, ranked by how often and how recently. It reads only tidepost's own data and the captions of your own Instagram posts.
+
+An app or helper that knows who was there (from its own calendar or notes, say) can suggest people: `PUT /api/posts/<id>/people-suggestion` with `{"people": ["ana", {"username": "ben", "itemId": "<item id>", "x": 0.5, "y": 0.4, "reason": "in your calendar"}]}` (`drafts` or `suggest` scope). The editor shows them as chips to place. Nobody is tagged until you tap.
+
 ### MCP server
 
 `packages/mcp` is an [MCP](https://modelcontextprotocol.io) server, so an agent such as Claude Code can turn a folder of photos into drafts:
@@ -192,12 +199,12 @@ The helper prints a code; type it under Settings → AI → Paired helper and cl
 | `POST /api/pair/start` `{name}` | none | Returns `{deviceCode, userCode, verifyUrl, expiresIn, interval}`. Show `userCode` to the person; keep `deviceCode` secret. Pairings expire after 10 minutes. |
 | `POST /api/pair/poll` `{deviceCode}` | none | `{status:"pending"}` until the person allows the code, then `{status:"allowed", token}` exactly once. 410 when expired or used. |
 | `GET /api/suggest/next?wait=25` | `Bearer <token>` | Long-polls up to 25 s. 204 when nothing is waiting; otherwise a job: `{id, postId, mode, caption, note, system, prompt, schema, photos:[{id, altText, url}]}`. Photo URLs expire after 1 hour. |
-| `POST /api/suggest/requests/<id>/result` | `Bearer <token>` | Send `{text}` (the model's raw answer, JSON inside is found), `{result:{caption, notes, alt}}`, or `{error}`. Only the helper that took the job can answer it. |
+| `POST /api/suggest/requests/<id>/result` | `Bearer <token>` | Send `{text}` (the model's raw answer, JSON inside is found), `{result:{caption, notes, alt, people}}`, or `{error}`. `people` is optional in every mode: usernames (or `{username, itemId, x, y, reason}`) the helper thinks were there; they become the post's people suggestion. Only the helper that took the job can answer it. |
 | `POST /api/suggest/heartbeat` | `Bearer <token>` | Marks the helper online (the long-poll does this too). The UI shows a helper as online for 60 s after its last call. |
 
 Alt text a helper sends is kept per photo (`altSuggestion` on each item) until it is used or dismissed (`PATCH /api/posts/<id>` with `{"dismissAlt": ["<item id>"]}`). Open requests show on the post as `suggesting: [{mode, status}]`. `GET`/`PUT /api/suggest/auto` `{on}` reads and sets the switch above (session or `approve` scope).
 
-The token has only the `suggest` scope: it cannot list posts, write drafts, change captions, approve or publish. Remove a helper in Settings → AI to revoke it. Requests that no helper takes within an hour, or that a helper takes and does not answer within 5 minutes, are marked failed.
+The token has only the `suggest` scope: it cannot list posts, write drafts, change captions, tag people, approve or publish. Remove a helper in Settings → AI to revoke it. Requests that no helper takes within an hour, or that a helper takes and does not answer within 5 minutes, are marked failed.
 
 ## Develop
 
