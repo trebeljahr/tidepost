@@ -41,6 +41,9 @@ export function Guide(): ReactNode {
           </li>
         </ol>
         <p className="mt-3 text-zinc-400">The token lasts 60 days and tidepost renews it every day. If tidepost is switched off for more than 60 days, repeat step 6.</p>
+        <p className="mt-3 text-zinc-400">
+          Prefer a “Connect Instagram” button? Set up Meta&apos;s “Instagram business login” with the redirect URL shown in Settings, and add your Instagram app ID and secret as the Worker secrets IG_APP_ID and IG_APP_SECRET. The README has the exact steps.
+        </p>
       </Card>
       <Card>
         <h2 className="mb-2 text-base font-medium text-zinc-100">What Instagram allows</h2>

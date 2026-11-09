@@ -2,6 +2,7 @@ import { handleApi } from "./api";
 import { handleAuth } from "./auth";
 import type { Env } from "./env";
 import { cleanup, refreshTokenIfDue, syncGrid } from "./maintenance";
+import { handleCallback, handleDataDeletion, handleDeauthorize } from "./instagram-login";
 import { serveMedia } from "./media";
 import { publishDue } from "./publisher";
 import { setSetting } from "./settings";
@@ -18,6 +19,10 @@ async function route(req: Request, env: Env): Promise<Response> {
   const path = url.pathname;
   const media = path.match(/^\/media\/([\w-]+)$/);
   if (media && req.method === "GET") return serveMedia(env, req, media[1]);
+  // Meta calls these directly (no session); each one checks its own proof (state or signed_request).
+  if (path === "/api/instagram/callback" && req.method === "GET") return handleCallback(env, req);
+  if (path === "/api/instagram/deauthorize" && req.method === "POST") return handleDeauthorize(env, req);
+  if (path === "/api/instagram/data-deletion" && req.method === "POST") return handleDataDeletion(env, req);
   if (path.startsWith("/api/")) {
     const auth = await handleAuth(env, req, path);
     if (auth) return auth;

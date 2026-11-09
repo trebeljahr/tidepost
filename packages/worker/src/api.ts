@@ -3,6 +3,7 @@ import { type Principal, authenticate, hasScope, requireScope, requireSession } 
 import type { Env } from "./env";
 import { Graph, GraphError } from "./graph";
 import { syncGrid } from "./maintenance";
+import { authorizeUrl, loginConfigured, storeAccount } from "./instagram-login";
 import { photoResponse } from "./media";
 import { deletePhotos, resetForRetry } from "./publisher";
 import { getAccount, getSetting, setSetting } from "./settings";
@@ -138,7 +139,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     }
   }
 
-  if (path === "/api/state" && m === "GET") return state(env, principal, now);
+  if (path === "/api/state" && m === "GET") return state(env, principal, now, new URL(req.url).origin);
   if (path === "/api/due" && m === "GET") {
     requireScope(principal, "read");
     return due(env, now);
@@ -223,23 +224,12 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       throw new HttpError(400, `Instagram did not accept this token: ${e instanceof Error ? e.message : String(e)}`);
     }
     if (!me.user_id) throw new HttpError(400, "Instagram returned no account id for this token.");
-    await env.DB.batch(
-      Object.entries({
-        ig_token: t,
-        ig_user_id: String(me.user_id),
-        ig_username: me.username ?? "",
-        ig_refreshed_at: String(now),
-        ig_expires_at: String(now + 60 * 86400),
-        grid_dirty: "1",
-      }).map(([k, v]) => env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(k, v)),
-    );
-    await env.DB.prepare("DELETE FROM settings WHERE key IN ('ig_refresh_error','ig_refresh_tried_at')").run();
-    try {
-      await syncGrid(env, now, undefined, true);
-    } catch {
-      // The grid fills on the next cron run.
-    }
+    await storeAccount(env, t, me, 60 * 86400, now);
     return json({ ok: true, username: me.username });
+  }
+  if (path === "/api/instagram/connect" && m === "POST") {
+    requireSession(principal);
+    return json({ url: await authorizeUrl(env, req) });
   }
   if (path === "/api/settings/instagram" && m === "DELETE") {
     requireSession(principal);
@@ -414,10 +404,11 @@ async function approve(env: Env, req: Request, id: string, now: number, immediat
   return postResponse(env, id);
 }
 
-async function state(env: Env, principal: Principal, now: number): Promise<Response> {
+async function state(env: Env, principal: Principal, now: number, origin: string): Promise<Response> {
   const account = await getAccount(env);
   return json({
     kind: principal.kind,
+    instagramLogin: { configured: loginConfigured(env), redirectUri: `${origin}/api/instagram/callback` },
     instagram: account
       ? {
           username: account.username,

@@ -33,6 +33,8 @@ export interface Post {
 export interface AppState {
   kind: "session" | "token";
   instagram: { username: string; daysLeft: number; refreshedAt: number; refreshError: string | null } | null;
+  /** Whether this instance has IG_APP_ID/IG_APP_SECRET for the Connect button, and the redirect URI to register at Meta. */
+  instagramLogin?: { configured: boolean; redirectUri: string };
   cronSeenAt: number;
   now: number;
 }

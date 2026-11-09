@@ -38,6 +38,17 @@ export function Settings({ state, onChanged }: { state: AppState | null; onChang
   }, []);
   useEffect(load, [load]);
 
+  // Coming back from Instagram's sign-in: /?ig=connected#/settings or /?ig_error=…#/settings
+  useEffect(() => {
+    const q = new URLSearchParams(location.search);
+    const ok = q.get("ig");
+    const err = q.get("ig_error");
+    if (!ok && !err) return;
+    setMsg(err ? { tone: "error", text: err } : { tone: "info", text: "Instagram connected." });
+    history.replaceState(null, "", location.pathname + location.hash);
+    onChanged();
+  }, [onChanged]);
+
   const run = async (fn: () => Promise<string | void>) => {
     setBusy(true);
     setMsg(null);
@@ -80,29 +91,51 @@ export function Settings({ state, onChanged }: { state: AppState | null; onChang
           </div>
         ) : (
           <p className="text-sm text-zinc-400">
-            Not connected. Create a token in your Meta app (steps in the{" "}
+            Not connected yet. Steps are in the{" "}
             <a className="text-sky-300 hover:underline" href={href("/guide")}>
               setup guide
             </a>
-            ), then paste it here.
+            .
           </p>
         )}
-        <div className="mt-3 flex gap-2">
-          <input className={input} type="password" placeholder={ig ? "Paste a new token to replace the current one" : "Instagram access token"} value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+        {state?.instagramLogin?.configured && (
           <button
-            className={btnPrimary}
-            disabled={busy || token.trim().length < 20}
+            className={`${btnPrimary} mt-3`}
+            disabled={busy}
             onClick={() =>
               run(async () => {
-                const r = await api<{ username: string }>("/api/settings/instagram", { json: { token } });
-                setToken("");
-                return `Connected as @${r.username}.`;
+                const { url } = await api<{ url: string }>("/api/instagram/connect", { json: {} });
+                location.href = url;
               })
             }
           >
-            Connect
+            {ig ? "Reconnect with Instagram" : "Connect Instagram"}
           </button>
-        </div>
+        )}
+        <details className="mt-3 text-sm text-zinc-400" open={!ig && !state?.instagramLogin?.configured}>
+          <summary className="cursor-pointer text-xs text-zinc-500">{state?.instagramLogin?.configured ? "Or paste a token instead" : "Paste a token from your Meta app"}</summary>
+          <div className="mt-2 flex gap-2">
+            <input className={input} type="password" placeholder={ig ? "Paste a new token to replace the current one" : "Instagram access token"} value={token} onChange={(e) => setToken(e.target.value)} autoComplete="off" />
+            <button
+              className={btn}
+              disabled={busy || token.trim().length < 20}
+              onClick={() =>
+                run(async () => {
+                  const r = await api<{ username: string }>("/api/settings/instagram", { json: { token } });
+                  setToken("");
+                  return `Connected as @${r.username}.`;
+                })
+              }
+            >
+              Use token
+            </button>
+          </div>
+          {state?.instagramLogin && !state.instagramLogin.configured && (
+            <p className="mt-2 text-xs text-zinc-500">
+              For a “Connect Instagram” button instead, add IG_APP_ID and IG_APP_SECRET as secrets of this Worker in Cloudflare and register <code className="text-zinc-300">{state.instagramLogin.redirectUri}</code> as the OAuth redirect URI in your Meta app.
+            </p>
+          )}
+        </details>
         {ig && (
           <button className="mt-3 text-xs text-zinc-500 hover:text-rose-300" disabled={busy} onClick={() => run(async () => (await api("/api/settings/instagram", { method: "DELETE" }), "Disconnected. Scheduled posts wait until you connect again."))}>
             Disconnect and forget the token

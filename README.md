@@ -70,9 +70,20 @@ You create your own small Meta app. It only posts to your own account, so Meta d
 5. **Add your account.** Under "Generate access tokens", click Add account and log in to Instagram. If Instagram shows a tester invite, accept it (Settings → Apps and websites).
 6. **Generate a token**, allow access and copy it.
 7. **Paste it into tidepost** under Settings → Instagram.
-8. **Skip the rest of the page.** "Configure webhooks", "Set up Instagram business login" and "Complete app review" are not needed to post to your own account.
+8. **Skip webhooks and app review.** They are not needed to post to your own account.
 
 The token lasts 60 days. tidepost renews it every day. If tidepost is off for more than 60 days, generate a new token (step 6).
+
+#### Optional: a "Connect Instagram" button instead of pasting tokens
+
+With this, you connect and reconnect from tidepost's Settings without opening Meta's dashboard again.
+
+1. In "API setup with Instagram login", open **Set up Instagram business login** and enter the redirect URL `https://<your tidepost address>/api/instagram/callback`. Settings → Instagram in tidepost shows the exact value.
+2. Under **Business login settings**, enter `https://<your tidepost address>/api/instagram/deauthorize` as the deauthorize callback URL and `https://<your tidepost address>/api/instagram/data-deletion` as the data deletion request URL. Removing the app in Instagram then makes tidepost forget your token.
+3. Copy the **Instagram app ID** and **Instagram app secret** from the top of the same page into your Worker's secrets (Cloudflare: Workers & Pages → tidepost → Settings → Variables and Secrets), named `IG_APP_ID` and `IG_APP_SECRET`. From a terminal: `npx wrangler secret put IG_APP_ID`, then `npx wrangler secret put IG_APP_SECRET`.
+4. Open Settings → Instagram in tidepost and click **Connect Instagram**.
+
+tidepost serves a privacy page at `/privacy/` that you can give Meta if it asks for one.
 
 ## How it works
 
