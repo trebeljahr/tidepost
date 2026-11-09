@@ -119,10 +119,16 @@ export class Graph {
   }
 
   async recentMedia(igId: string, limit: number) {
+    return (await this.mediaPage(igId, limit)).items;
+  }
+
+  /** One page of the account's posts, newest first; `after` is the cursor of the next page (null at the end). */
+  async mediaPage(igId: string, limit: number, after?: string) {
     const body = await this.call<{
       data?: { id: string; media_type: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string }[];
-    }>("GET", `${igId}/media`, { fields: "id,media_type,media_url,thumbnail_url,permalink,timestamp", limit: String(limit) });
-    return body.data ?? [];
+      paging?: { cursors?: { after?: string }; next?: string };
+    }>("GET", `${igId}/media`, { fields: "id,media_type,media_url,thumbnail_url,permalink,timestamp", limit: String(limit), after });
+    return { items: body.data ?? [], after: body.paging?.next ? (body.paging.cursors?.after ?? null) : null };
   }
 
   /** New 60-day token. refresh_access_token lives outside the versioned path and takes the token as a query param. */

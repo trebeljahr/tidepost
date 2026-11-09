@@ -58,6 +58,8 @@ export interface Grid {
   username: string;
   avatar: boolean;
   syncedAt: number;
+  /** Older posts are available; POST /api/grid/more loads the next page. */
+  more?: boolean;
   items: GridItem[];
 }
 

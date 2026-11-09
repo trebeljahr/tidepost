@@ -39,29 +39,49 @@ export async function syncGrid(env: Env, now: number, fetcher?: FetchLike, force
   const dirty = (await getSetting(env, "grid_dirty")) === "1";
   if (!force && !dirty && now - last < GRID_EVERY_S) return false;
   const graph = new Graph(account.token, env.GRAPH_BASE, fetcher);
-  const [profile, media] = await Promise.all([graph.profile(), graph.recentMedia(account.userId, GRID_SIZE)]);
-  const { results: oldRows } = await env.DB.prepare("SELECT id, dhash FROM grid").all<{ id: string; dhash: string | null }>();
-  const hashes = new Map(oldRows.map((r) => [r.id, r.dhash]));
-  const stmts = [env.DB.prepare("DELETE FROM grid")];
-  media.forEach((m, i) => {
-    stmts.push(
-      env.DB.prepare("INSERT INTO grid (id, position, media_type, image_url, permalink, timestamp, dhash) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(
-        m.id,
-        i,
-        m.media_type,
-        m.media_type === "VIDEO" ? (m.thumbnail_url ?? null) : (m.media_url ?? null),
-        m.permalink ?? null,
-        m.timestamp ?? null,
-        hashes.get(m.id) ?? null,
-      ),
-    );
-  });
+  const [profile, page] = await Promise.all([graph.profile(), graph.mediaPage(account.userId, GRID_SIZE)]);
+  // Re-syncing resets the grid to the newest page; older pages load again as the person scrolls.
+  const stmts = [env.DB.prepare("DELETE FROM grid"), ...gridInserts(env, page.items, 0)];
+  stmts.push(
+    page.after
+      ? env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('grid_after', ?)").bind(page.after)
+      : env.DB.prepare("DELETE FROM settings WHERE key = 'grid_after'"),
+  );
   stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('grid_synced_at', ?)").bind(String(now)));
   stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('grid_dirty', '0')"));
   stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('ig_avatar', ?)").bind(profile.profile_picture_url ?? ""));
   if (profile.username) stmts.push(env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('ig_username', ?)").bind(profile.username));
   await env.DB.batch(stmts);
   return true;
+}
+
+type MediaItem = { id: string; media_type: string; media_url?: string; thumbnail_url?: string; permalink?: string; timestamp?: string };
+
+/** Insert grid rows from `start`; photo hashes come from grid_hashes, which survives re-syncs. */
+function gridInserts(env: Env, items: MediaItem[], start: number): D1PreparedStatement[] {
+  return items.map((m, i) =>
+    env.DB.prepare(
+      "INSERT OR IGNORE INTO grid (id, position, media_type, image_url, permalink, timestamp, dhash) VALUES (?, ?, ?, ?, ?, ?, (SELECT dhash FROM grid_hashes WHERE id = ?))",
+    ).bind(m.id, start + i, m.media_type, m.media_type === "VIDEO" ? (m.thumbnail_url ?? null) : (m.media_url ?? null), m.permalink ?? null, m.timestamp ?? null, m.id),
+  );
+}
+
+/** Load the next page of older posts into the grid mirror. Returns the new rows; done when there are no more. */
+export async function loadMoreGrid(env: Env, fetcher?: FetchLike): Promise<{ added: number; done: boolean }> {
+  const account = await getAccount(env);
+  const after = await getSetting(env, "grid_after");
+  if (!account || !after) return { added: 0, done: true };
+  const page = await new Graph(account.token, env.GRAPH_BASE, fetcher).mediaPage(account.userId, GRID_SIZE, after);
+  const start = ((await env.DB.prepare("SELECT MAX(position) AS p FROM grid").first<{ p: number | null }>())?.p ?? -1) + 1;
+  const stmts = gridInserts(env, page.items, start);
+  // Only move the cursor if no other request moved it meanwhile.
+  stmts.push(
+    page.after
+      ? env.DB.prepare("UPDATE settings SET value = ? WHERE key = 'grid_after' AND value = ?").bind(page.after, after)
+      : env.DB.prepare("DELETE FROM settings WHERE key = 'grid_after' AND value = ?").bind(after),
+  );
+  await env.DB.batch(stmts);
+  return { added: page.items.length, done: !page.after };
 }
 
 /** Drop sign-in challenges nobody finished. */

@@ -29,7 +29,7 @@ export async function storeAccount(env: Env, token: string, me: { user_id: strin
   };
   const stmts = Object.entries(rows).map(([k, v]) => env.DB.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)").bind(k, v));
   stmts.push(env.DB.prepare("DELETE FROM settings WHERE key IN ('ig_refresh_error','ig_refresh_tried_at','ig_avatar')"));
-  if (previous && previous !== String(me.user_id)) stmts.push(env.DB.prepare("DELETE FROM grid"));
+  if (previous && previous !== String(me.user_id)) stmts.push(env.DB.prepare("DELETE FROM grid"), env.DB.prepare("DELETE FROM grid_hashes"));
   await env.DB.batch(stmts);
 }
 
@@ -107,7 +107,11 @@ export async function parseSignedRequest(env: Env, signed: string): Promise<{ us
 async function forgetIfOwner(env: Env, userId: string | undefined): Promise<void> {
   const current = await getSetting(env, "ig_user_id");
   if (!current || (userId && String(userId) !== current)) return;
-  await env.DB.batch([env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%'"), env.DB.prepare("DELETE FROM grid")]);
+  await env.DB.batch([
+    env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%' OR key = 'grid_after'"),
+    env.DB.prepare("DELETE FROM grid"),
+    env.DB.prepare("DELETE FROM grid_hashes"),
+  ]);
 }
 
 async function signedPayload(env: Env, req: Request): Promise<{ user_id?: string } | null> {

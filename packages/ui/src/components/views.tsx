@@ -1,6 +1,6 @@
 "use client";
 
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { type Grid, type Post, api, avatarUrl, photoUrl } from "../lib/api";
 import { cn } from "../lib/cn";
 import { dhashOfUrl } from "../lib/image";
@@ -139,6 +139,33 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
       stop = true;
     };
   }, [grid]);
+  // Infinite scroll: when the end of the grid comes into view, load the next page of older posts.
+  const sentinel = useRef<HTMLDivElement>(null);
+  const loading = useRef(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el || !grid?.more) return;
+    const io = new IntersectionObserver(
+      async (entries) => {
+        if (!entries.some((e) => e.isIntersecting) || loading.current) return;
+        loading.current = true;
+        setLoadingMore(true);
+        try {
+          await api("/api/grid/more", { json: {} });
+          onSynced();
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e));
+        } finally {
+          loading.current = false;
+          setLoadingMore(false);
+        }
+      },
+      { rootMargin: "600px" },
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, [grid?.more, grid?.items.length, onSynced]);
   const planned = posts.filter((p) => p.status === "approved").length;
   return (
     <div className="mx-auto max-w-[640px]">
@@ -175,6 +202,9 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
       </div>
       {error && <p className="mb-2 text-sm text-rose-300">{error}</p>}
       <ProfileGrid posts={posts} grid={grid} showDrafts={drafts} onOpen={onOpen} />
+      <div ref={sentinel} className="py-3 text-center text-xs text-zinc-500">
+        {loadingMore ? "Loading older posts…" : grid?.more ? "" : grid?.items.length ? "That's every post on the profile." : ""}
+      </div>
       <p className="mt-3 text-xs text-zinc-500">Tiles are 3:4 crops, as on the profile. Green dot: scheduled; grey: draft. Your real posts link to Instagram.</p>
     </div>
   );

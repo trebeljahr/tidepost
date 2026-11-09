@@ -2,7 +2,7 @@ import { MAX_ALT, MAX_BYTES, MAX_ITEMS, MAX_ORIGINAL_BYTES, isAspect, postProble
 import { type Principal, authenticate, hasScope, requireScope, requireSession } from "./auth";
 import type { Env } from "./env";
 import { Graph, GraphError } from "./graph";
-import { syncGrid } from "./maintenance";
+import { loadMoreGrid, syncGrid } from "./maintenance";
 import { authorizeUrl, loginConfigured, storeAccount } from "./instagram-login";
 import { photoResponse } from "./media";
 import { deletePhotos, resetForRetry } from "./publisher";
@@ -195,7 +195,9 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     const { results: own } = await env.DB.prepare(
       "SELECT items.post_id AS postId, items.id AS itemId, items.dhash AS dhash, posts.status AS status FROM items JOIN posts ON posts.id = items.post_id WHERE items.dhash IS NOT NULL",
     ).all();
-    const { results: grid } = await env.DB.prepare("SELECT id, dhash, permalink FROM grid WHERE dhash IS NOT NULL").all();
+    const { results: grid } = await env.DB.prepare(
+      "SELECT grid_hashes.id AS id, grid_hashes.dhash AS dhash, grid.permalink AS permalink FROM grid_hashes LEFT JOIN grid ON grid.id = grid_hashes.id",
+    ).all();
     return json({ own, grid });
   }
 
@@ -206,6 +208,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       username: (await getSetting(env, "ig_username")) ?? "",
       avatar: !!(await getSetting(env, "ig_avatar")),
       syncedAt: Number((await getSetting(env, "grid_synced_at")) ?? 0),
+      more: !!(await getSetting(env, "grid_after")),
       items: results,
     });
   }
@@ -217,6 +220,14 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       throw new HttpError(502, e instanceof GraphError ? e.message : String(e));
     }
     return json({ ok: true });
+  }
+  if (path === "/api/grid/more" && m === "POST") {
+    requireScope(principal, "read");
+    try {
+      return json(await loadMoreGrid(env));
+    } catch (e) {
+      throw new HttpError(502, e instanceof GraphError ? e.message : String(e));
+    }
   }
   if (path === "/api/grid/avatar" && m === "GET") {
     requireScope(principal, "read");
@@ -232,7 +243,10 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     if (gi[2] === "dhash" && m === "POST") {
       const { dhash } = await readJson<{ dhash?: string }>(req);
       if (!dhash || !/^[0-9a-f]{16}$/.test(dhash)) throw new HttpError(400, "dhash must be 16 hex characters.");
-      await env.DB.prepare("UPDATE grid SET dhash = ? WHERE id = ?").bind(dhash, gi[1]).run();
+      await env.DB.batch([
+        env.DB.prepare("UPDATE grid SET dhash = ? WHERE id = ?").bind(dhash, gi[1]),
+        env.DB.prepare("INSERT OR REPLACE INTO grid_hashes (id, dhash) SELECT id, ? FROM grid WHERE id = ?").bind(dhash, gi[1]),
+      ]);
       return json({ ok: true });
     }
   }
@@ -258,8 +272,11 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
   }
   if (path === "/api/settings/instagram" && m === "DELETE") {
     requireSession(principal);
-    await env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%'").run();
-    await env.DB.prepare("DELETE FROM grid").run();
+    await env.DB.batch([
+      env.DB.prepare("DELETE FROM settings WHERE key LIKE 'ig_%' OR key = 'grid_after'"),
+      env.DB.prepare("DELETE FROM grid"),
+      env.DB.prepare("DELETE FROM grid_hashes"),
+    ]);
     return json({ ok: true });
   }
 
