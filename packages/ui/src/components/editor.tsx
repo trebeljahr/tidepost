@@ -11,6 +11,8 @@ import { cn } from "../lib/cn";
 import { sameCaption } from "@starter/shared/suggest";
 import { FeedPreview, ProfileGrid } from "./preview";
 import { AltSuggestion, SuggestBar, SuggestionView } from "./suggest";
+import { toast } from "sonner";
+import { showError, showWarning } from "../lib/toast";
 import { Card, Chip, Notice, btn, btnDanger, btnPrimary, iconBtn, input } from "./ui";
 
 interface Hashes {
@@ -69,14 +71,13 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
   const [pending, setPending] = useState<Pending[]>([]);
   const [sel, setSel] = useState(0);
   const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
+
   const [over, setOver] = useState(false);
-  const [note, setNote] = useState<string | null>(null);
   const room = MAX_ITEMS - post.items.length;
   const aspect = post.aspect;
 
   const add = async (files: FileList | File[]) => {
-    setError(null);
+
     const list = [...files].filter((f) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|avif)$/i.test(f.name));
     const out: Pending[] = [];
     const take = list.slice(0, Math.max(0, room - pending.length));
@@ -85,11 +86,11 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
       try {
         out.push(await readFile(take[i]!));
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        showError(e, `Reading ${take[i]!.name}`);
       }
     }
     setBusy(null);
-    if (list.length > room - pending.length) setError(`A post holds ${MAX_ITEMS} photos; the extra ones were left out.`);
+    if (list.length > room - pending.length) showWarning(`A post holds ${MAX_ITEMS} photos`, "The extra ones were left out.");
     setPending((p) => [...p, ...out]);
   };
 
@@ -113,20 +114,19 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
     }
     setPending([]);
     setSel(0);
-    setNote(`${list.length} photo${list.length === 1 ? "" : "s"} saved on this device. They upload when you're back online.`);
+    toast.info(`${list.length} photo${list.length === 1 ? "" : "s"} saved on this device`, { description: "They upload when you're back online." });
     onUploaded(latest);
   };
 
   const upload = async () => {
     setBusy("Preparing…");
-    setError(null);
-    setNote(null);
+
     const list = pending;
     if (mustQueue(post.id)) {
       try {
         await queueAll(list);
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        showError(e, "Saving the photos for later");
       } finally {
         setBusy(null);
       }
@@ -178,7 +178,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
       for (const p of list) URL.revokeObjectURL(p.src);
       setPending([]);
       setSel(0);
-      if (notKept.length) setNote(`Photo ${notKept.sort((a, b) => a - b).join(", ")}: the original was not kept, so to crop it again, add the file again.`);
+      if (notKept.length) showWarning(`Photo ${notKept.sort((a, b) => a - b).join(", ")}: original not kept`, "The photo is in the post. To crop it again later, add the file again.");
     } catch (e) {
       // Photos that made it stay in the post; take them out of the list so a retry does not add them twice.
       const left = list.filter((_, i) => !ids[i]);
@@ -194,7 +194,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
       }
       setPending(left);
       setSel(0);
-      setError(`${e instanceof Error ? e.message : String(e)}${left.length < list.length ? ` ${list.length - left.length} of ${list.length} photos were added; try again for the rest.` : ""}`);
+      showError(e, left.length < list.length ? `Upload stopped after ${list.length - left.length} of ${list.length} photos` : "Upload");
     } finally {
       setBusy(null);
       if (latest) onUploaded(latest);
@@ -332,16 +332,7 @@ function Uploader({ post, hashes, onUploaded }: { post: Post; hashes: Hashes | n
           </div>
         </div>
       )}
-      {error && (
-        <div className="mt-2">
-          <Notice tone="error">{error}</Notice>
-        </div>
-      )}
-      {note && (
-        <div className="mt-2">
-          <Notice tone="warn">{note}</Notice>
-        </div>
-      )}
+
     </div>
   );
 }
@@ -382,7 +373,7 @@ function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Asp
         else URL.revokeObjectURL(opened.src);
       },
       (e: unknown) => {
-        if (live) setError(e instanceof Error ? e.message : String(e));
+        if (live) setError(showError(e, "Loading the original").title);
       },
     );
     return () => {
@@ -394,12 +385,12 @@ function Recropper({ item, aspect, onSaved, onClose }: { item: Item; aspect: Asp
   const save = async () => {
     if (!p) return;
     setBusy(true);
-    setError(null);
+
     try {
       onSaved(await saveCrop(item, p, aspect));
       onClose();
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      showError(e, "Saving the crop");
     } finally {
       setBusy(false);
     }
@@ -533,12 +524,12 @@ export function Editor({
 
   const run = async (label: string, fn: () => Promise<Post | null>) => {
     setBusy(label);
-    setError(null);
+
     try {
       const p = await fn();
       if (p) accept(p);
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      showError(e, label.replace(/…$/, "") || "Saving");
     } finally {
       setBusy(null);
     }
@@ -699,7 +690,6 @@ export function Editor({
             </ul>
           </Notice>
         )}
-        {error && <Notice tone="error">{error}</Notice>}
         {editable && unedited && (
           <Notice tone="warn">The caption is the suggested text, unedited. Approving publishes words you did not write yourself.</Notice>
         )}

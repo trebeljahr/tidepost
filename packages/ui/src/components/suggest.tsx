@@ -9,6 +9,7 @@ import { cn } from "../lib/cn";
 import { wordDiff } from "../lib/diff";
 import { relative } from "../lib/time";
 import { Card, Notice, btn, btnPrimary, input } from "./ui";
+import { showError } from "../lib/toast";
 
 // --- editor -----------------------------------------------------------------------------------
 
@@ -33,7 +34,7 @@ export function SuggestBar({
   const [note, setNote] = useState("");
   const [status, setStatus] = useState<string | null>(null);
   const [notes, setNotes] = useState<string[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  
   const abort = useRef<AbortController | null>(null);
 
   useEffect(() => () => abort.current?.abort(), []);
@@ -46,7 +47,7 @@ export function SuggestBar({
   const go = async () => {
     const ctrl = new AbortController();
     abort.current = ctrl;
-    setError(null);
+    
     setNotes([]);
     setStatus("Starting…");
     try {
@@ -62,7 +63,7 @@ export function SuggestBar({
         else onPost(await api<Post>(`/api/posts/${post.id}/suggestion`, { method: "PUT", json: { suggestion: r.caption } }));
       } else if (r.postUpdated && mode !== "alt") onPost(await api<Post>(`/api/posts/${post.id}`));
     } catch (e) {
-      if ((e as Error).name !== "AbortError") setError(e instanceof Error ? e.message : String(e));
+      if ((e as Error).name !== "AbortError") showError(e, "Suggestion");
     } finally {
       if (abort.current === ctrl) abort.current = null;
       setStatus(null);
@@ -104,7 +105,6 @@ export function SuggestBar({
           ))}
         </ul>
       )}
-      {error && <Notice tone="error">{error}</Notice>}
     </div>
   );
 }
@@ -174,7 +174,7 @@ interface Helper {
 
 function ChromeOption({ status, onStatus }: { status: ChromeStatus; onStatus: (s: ChromeStatus) => void }): ReactNode {
   const [progress, setProgress] = useState<number | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  
   if (status === "available") return <p className="text-xs text-zinc-500">The model is on this device. Photos and captions stay here.</p>;
   if (status === "unavailable") return <p className="text-xs text-zinc-500">Chrome says this device cannot run the model (it needs enough disk space, memory and a supported GPU or CPU).</p>;
   return (
@@ -184,13 +184,12 @@ function ChromeOption({ status, onStatus }: { status: ChromeStatus; onStatus: (s
         className={btn}
         disabled={progress !== null}
         onClick={async () => {
-          setError(null);
           setProgress(0);
           try {
             (await chromeSession(undefined, setProgress)).destroy();
             onStatus(await chromeStatus());
           } catch (e) {
-            setError(e instanceof Error ? e.message : String(e));
+            showError(e, "Downloading the model");
           } finally {
             setProgress(null);
           }
@@ -198,7 +197,6 @@ function ChromeOption({ status, onStatus }: { status: ChromeStatus; onStatus: (s
       >
         {progress !== null ? `Downloading… ${Math.round(progress * 100)}%` : status === "downloading" ? "Continue the download" : "Download the model"}
       </button>
-      {error && <Notice tone="error">{error}</Notice>}
     </div>
   );
 }

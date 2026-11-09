@@ -47,7 +47,7 @@ export async function storageUse(env: Env): Promise<StorageUse> {
   return { usedBytes, limitBytes: limit, openPosts, maxOpenPosts: maxPosts, nearlyFull: usedBytes >= limit * WARN_AT || openPosts >= maxPosts * WARN_AT };
 }
 
-const mb = (n: number): string => `${Math.round(n / MB)} MB`;
+const mb = (n: number): string => `${n < 10 * MB ? (n / MB).toFixed(1) : Math.round(n / MB)} MB`;
 
 /** Throws 507 when `adding` more bytes would pass the limit. */
 export async function assertRoom(env: Env, adding: number): Promise<void> {

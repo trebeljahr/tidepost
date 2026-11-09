@@ -3,6 +3,7 @@
 import { type ReactNode, useEffect, useState } from "react";
 import { api, href } from "../lib/api";
 import { Card, Notice, btn, btnPrimary } from "./ui";
+import { showError } from "../lib/toast";
 
 interface Request {
   name: string;
@@ -25,12 +26,11 @@ export function Connect({ code }: { code: string }): ReactNode {
 
   const answer = async (what: "allow" | "deny") => {
     setBusy(true);
-    setError(null);
     try {
       await api(`/api/pair/${what}`, { json: { userCode: code } });
       setDone(what === "allow" ? "allowed" : "denied");
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      showError(e, what === "allow" ? "Allowing the app" : "Denying the app");
     } finally {
       setBusy(false);
     }

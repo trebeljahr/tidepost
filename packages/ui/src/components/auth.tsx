@@ -4,6 +4,7 @@ import { startAuthentication, startRegistration } from "@simplewebauthn/browser"
 import { type ReactNode, useState } from "react";
 import { api } from "../lib/api";
 import { Card, Notice, btnPrimary, input } from "./ui";
+import { toast } from "sonner";
 
 export type SetupState = "open" | "closed" | "missing_code" | "weak_code";
 
@@ -11,16 +12,15 @@ export function SignIn({ setup, onDone }: { setup: SetupState; onDone: () => voi
   const [code, setCode] = useState("");
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  
 
   const run = async (fn: () => Promise<void>) => {
     setBusy(true);
-    setError(null);
     try {
       await fn();
       onDone();
     } catch (e) {
-      setError(passkeyError(e));
+      toast.error("Sign-in did not work", { description: passkeyError(e), duration: 10_000 });
     } finally {
       setBusy(false);
     }
@@ -70,11 +70,6 @@ export function SignIn({ setup, onDone }: { setup: SetupState; onDone: () => voi
           </button>
           <p className="mt-3 text-xs text-zinc-500">Lost your passkeys? Change SETUP_CODE in Cloudflare; this page then lets you register a new one.</p>
         </Card>
-      )}
-      {error && (
-        <div className="mt-3">
-          <Notice tone="error">{error}</Notice>
-        </div>
       )}
     </div>
   );

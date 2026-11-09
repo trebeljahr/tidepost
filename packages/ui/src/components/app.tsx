@@ -13,6 +13,8 @@ import { Settings } from "./settings";
 import { SyncStatus } from "./sync";
 import { Notice, btnPrimary } from "./ui";
 import { Calendar, GridView, Queue } from "./views";
+import { showError } from "../lib/toast";
+import { Toaster } from "sonner";
 
 type Route = { view: "queue" | "calendar" | "grid" | "guide" } | { view: "settings"; pairCode?: string } | { view: "post"; id: string } | { view: "connect"; code: string };
 
@@ -40,9 +42,20 @@ export interface TidepostAppProps {
   captionSlot?: Parameters<typeof Editor>[0]["captionSlot"];
   /** Skip the passkey screen when the host already authenticates requests (HQ's proxy). */
   hostAuthenticated?: boolean;
+  /** Error toasts (sonner). Pass false when the host already renders its own `<Toaster />` from sonner. */
+  toaster?: boolean;
 }
 
-export function TidepostApp({ captionSlot, hostAuthenticated = false }: TidepostAppProps): ReactNode {
+export function TidepostApp({ toaster = true, ...props }: TidepostAppProps): ReactNode {
+  return (
+    <>
+      {toaster && <Toaster theme="dark" position="bottom-center" richColors closeButton visibleToasts={4} />}
+      <AppBody {...props} />
+    </>
+  );
+}
+
+function AppBody({ captionSlot, hostAuthenticated = false }: Omit<TidepostAppProps, "toaster">): ReactNode {
   const [auth, setAuth] = useState<{ signedIn: boolean; setup: SetupState } | null>(hostAuthenticated ? { signedIn: true, setup: "closed" } : null);
   const [route, setRoute] = useState<Route>({ view: "queue" });
   const [list, setList] = useState<"queue" | "calendar">("queue");
@@ -121,7 +134,7 @@ export function TidepostApp({ captionSlot, hostAuthenticated = false }: Tidepost
       refresh();
     } catch (e) {
       if (e instanceof NetworkError) return open(await queueNewPost());
-      setError(e instanceof Error ? e.message : String(e));
+      showError(e, "New post");
     }
   };
 

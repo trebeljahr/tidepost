@@ -9,6 +9,7 @@ import { type SyncSnapshot, isOnline } from "../lib/offline/store";
 import { dayKey, fmt, relative } from "../lib/time";
 import { ProfileGrid } from "./preview";
 import { Card, Chip, btn } from "./ui";
+import { showError } from "../lib/toast";
 
 function Row({ post, active, onOpen, sync }: { post: Post; active: boolean; onOpen: () => void; sync?: SyncSnapshot }): ReactNode {
   const s = sync ? syncOf(sync.entries, post.id, sync.ids) : null;
@@ -127,7 +128,7 @@ export function Calendar({ posts, active, onOpen }: { posts: Post[]; active?: st
 export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; grid: Grid | null; onOpen: (id: string) => void; onSynced: () => void }): ReactNode {
   const [drafts, setDrafts] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  
   // Hash the account's own photos in the background so the duplicate check can compare against them.
   useEffect(() => {
     if (!grid) return;
@@ -163,7 +164,7 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
           await api("/api/grid/more", { json: {} });
           onSynced();
         } catch (e) {
-          setError(e instanceof Error ? e.message : String(e));
+          showError(e, "Loading older posts");
         } finally {
           loading.current = false;
           setLoadingMore(false);
@@ -194,12 +195,12 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            setError(null);
+            
             try {
               await api("/api/grid/sync", { json: {} });
               onSynced();
             } catch (e) {
-              setError(e instanceof Error ? e.message : String(e));
+              showError(e, "Refreshing the grid");
             } finally {
               setBusy(false);
             }
@@ -208,7 +209,6 @@ export function GridView({ posts, grid, onOpen, onSynced }: { posts: Post[]; gri
           {busy ? "…" : "Refresh"}
         </button>
       </div>
-      {error && <p className="mb-2 text-sm text-rose-300">{error}</p>}
       <ProfileGrid posts={posts} grid={grid} showDrafts={drafts} onOpen={onOpen} />
       <div ref={sentinel} className="py-3 text-center text-xs text-zinc-500">
         {loadingMore ? "Loading older posts…" : grid?.more ? "" : grid?.items.length ? "That's every post on the profile." : ""}
