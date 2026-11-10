@@ -138,14 +138,54 @@ export function setApiHeaders(headers: Record<string, string>): void {
 }
 
 let HASH = "#";
+/** Path prefix when the host routes by path (see setPathBase); null routes by hash. */
+let PATH: string | null = null;
 /** Hosts that route by hash themselves mount tidepost under a prefix, e.g. "#/posts". Default: "#". */
 export function setHashBase(base: string): void {
   HASH = base.replace(/\/$/, "") || "#";
+  PATH = null;
 }
-/** A link inside tidepost: `href("/settings")` → "#/settings", or "#/posts/settings" under a host prefix. */
-export const href = (path: string): string => HASH + path;
+/**
+ * Hosts that route by path mount tidepost under a path prefix instead, e.g. "/posts":
+ * links become "/posts/settings" and tidepost moves with the History API. The host
+ * turns clicks on same-origin links into `pushState` plus a `popstate` event;
+ * without that, each link loads the page again.
+ */
+export function setPathBase(base: string): void {
+  PATH = base.replace(/\/+$/, "");
+}
+/** A link inside tidepost: `href("/settings")` → "#/settings", "#/posts/settings" under a hash prefix, "/posts/settings" under a path prefix. */
+export const href = (path: string): string => {
+  if (PATH === null) return HASH + path;
+  return path === "/" ? PATH || "/" : PATH + path;
+};
 /** The tidepost part of `location.hash`: "/post/abc", or "" when the hash is outside tidepost. */
 export const routePath = (hash: string): string => (hash.startsWith(HASH) ? hash.slice(HASH.length) : "");
+/** The tidepost part of the address: "/post/abc", "/" at the start, or "" when the address is outside tidepost. */
+export function currentPath(at: Pick<Location, "hash" | "pathname"> = location): string {
+  if (PATH === null) return routePath(at.hash);
+  const path = at.pathname.replace(/\/+$/, "") || "/";
+  if (path === (PATH || "/")) return "/";
+  return path.startsWith(`${PATH}/`) ? path.slice(PATH.length) : "";
+}
+/** Opens a page inside tidepost: a new hash, or a history entry under a path prefix. */
+export function go(path: string, { replace = false }: { replace?: boolean } = {}): void {
+  const to = href(path);
+  if (PATH === null) {
+    if (replace) location.replace(to);
+    else location.hash = to;
+    return;
+  }
+  if (replace) history.replaceState(history.state, "", to);
+  else history.pushState(null, "", to);
+  window.dispatchEvent(new PopStateEvent("popstate", { state: history.state }));
+}
+/** Calls back whenever the tidepost address may have changed. Returns the unsubscribe. */
+export function onRouteChange(callback: () => void): () => void {
+  const type = PATH === null ? "hashchange" : "popstate";
+  window.addEventListener(type, callback);
+  return () => window.removeEventListener(type, callback);
+}
 
 const url = (path: string): string => (BASE ? BASE + path.replace(/^\/api/, "") : path);
 

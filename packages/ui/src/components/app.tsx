@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useCallback, useEffect, useState } from "react";
-import { type AppState, type Grid, type Post, ApiError, NetworkError, api, href, routePath } from "../lib/api";
+import { type AppState, type Grid, type Post, ApiError, NetworkError, api, currentPath, go as goTo, href, onRouteChange } from "../lib/api";
 import { overlay } from "../lib/offline/queue";
 import { cachedGet, isOnline, onSynced, queueNewPost, serverIdOf, startOffline, useSync } from "../lib/offline/store";
 import { cn } from "../lib/cn";
@@ -18,8 +18,8 @@ import { Toaster } from "sonner";
 
 type Route = { view: "queue" | "calendar" | "grid" | "guide" } | { view: "settings"; pairCode?: string } | { view: "post"; id: string } | { view: "connect"; code: string };
 
-function parse(hash: string): Route {
-  const [, a, b] = routePath(hash).split("/");
+function parse(path: string): Route {
+  const [, a, b] = path.split("/");
   if (a === "post" && b) return { view: "post", id: b };
   // A paired helper prints #/pair/<code>: open Settings → AI with the code filled in.
   if (a === "connect" && b) return { view: "connect", code: decodeURIComponent(b) };
@@ -68,13 +68,12 @@ function AppBody({ captionSlot, hostAuthenticated = false }: Omit<TidepostAppPro
 
   useEffect(() => {
     const on = () => {
-      const r = parse(location.hash);
+      const r = parse(currentPath());
       setRoute(r);
       if (r.view === "queue" || r.view === "calendar") setList(r.view);
     };
     on();
-    window.addEventListener("hashchange", on);
-    return () => window.removeEventListener("hashchange", on);
+    return onRouteChange(on);
   }, []);
 
   const checkAuth = useCallback(() => {
@@ -105,7 +104,7 @@ function AppBody({ captionSlot, hostAuthenticated = false }: Omit<TidepostAppPro
   useEffect(() => {
     if (route.view !== "post") return;
     const real = serverIdOf(route.id);
-    if (real) location.replace(href(`/post/${real}`));
+    if (real) goTo(`/post/${real}`, { replace: true });
   }, [route, sync.ids]);
 
   useEffect(() => {
@@ -122,9 +121,7 @@ function AppBody({ captionSlot, hostAuthenticated = false }: Omit<TidepostAppPro
   if (!auth) return <p className="p-6 text-sm text-zinc-500">{error ?? "Loading…"}</p>;
   if (!auth.signedIn) return <SignIn setup={auth.setup} onDone={checkAuth} />;
 
-  const go = (hash: string) => {
-    location.hash = href(hash);
-  };
+  const go = (path: string) => goTo(path);
   const open = (id: string) => go(`/post/${id}`);
   const newPost = async () => {
     try {
