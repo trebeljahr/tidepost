@@ -3,6 +3,7 @@
 import { startAuthentication, startRegistration } from "@simplewebauthn/browser";
 import { type ReactNode, useState } from "react";
 import { api } from "../lib/api";
+import { TidepostMark } from "./mark";
 import { Card, Notice, btnPrimary, input } from "./ui";
 import { toast } from "sonner";
 
@@ -42,7 +43,10 @@ export function SignIn({ setup, onDone }: { setup: SetupState; onDone: () => voi
 
   return (
     <div className="mx-auto mt-16 max-w-md px-4">
-      <h1 className="mb-1 text-2xl font-semibold text-zinc-100">tidepost</h1>
+      <h1 className="mb-1 flex items-center gap-3 text-2xl font-semibold text-zinc-100">
+        <TidepostMark size={40} />
+        tidepost
+      </h1>
       <p className="mb-6 text-sm text-zinc-400">Your own Instagram scheduler.</p>
       {setup === "missing_code" || setup === "weak_code" ? (
         <Notice tone="warn">

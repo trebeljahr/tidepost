@@ -9,6 +9,11 @@ export const metadata: Metadata = {
     template: "%s | tidepost",
   },
   description: "Your own Instagram scheduler.",
+  manifest: "/manifest.json",
+  icons: {
+    icon: { url: "/icon.svg", type: "image/svg+xml" },
+    apple: "/apple-touch-icon.png",
+  },
 };
 
 // No `maximumScale: 1` / `userScalable: false`: taking zoom away from
@@ -17,6 +22,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
+  themeColor: "#09090b",
 };
 
 export default function RootLayout({

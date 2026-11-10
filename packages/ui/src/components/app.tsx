@@ -9,6 +9,7 @@ import { type SetupState, SignIn } from "./auth";
 import { Connect } from "./connect";
 import { Editor } from "./editor";
 import { Guide } from "./guide";
+import { TidepostMark } from "./mark";
 import { Settings } from "./settings";
 import { SyncStatus } from "./sync";
 import { Notice, btnPrimary } from "./ui";
@@ -160,7 +161,8 @@ function AppBody({ captionSlot, hostAuthenticated = false }: Omit<TidepostAppPro
   return (
     <div className="mx-auto max-w-7xl px-4 py-4">
       <header className="mb-4 flex flex-wrap items-center gap-2">
-        <a href={href("/")} className="mr-3 text-lg font-semibold text-zinc-100">
+        <a href={href("/")} className="mr-3 flex items-center gap-2 text-lg font-semibold text-zinc-100">
+          <TidepostMark size={26} />
           tidepost
         </a>
         <nav className="flex gap-1">

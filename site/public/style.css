@@ -47,7 +47,7 @@ a:hover { text-decoration-thickness: 2px; }
   padding-top: 20px;
   padding-bottom: 20px;
 }
-.mark { color: var(--text); font-weight: 650; font-size: 1.1rem; text-decoration: none; letter-spacing: -0.01em; }
+.mark { display: inline-flex; align-items: center; gap: 10px; color: var(--text); font-weight: 650; font-size: 1.1rem; text-decoration: none; letter-spacing: -0.01em; }
 .top nav { display: flex; gap: 18px; font-size: 0.95rem; }
 .top nav a { color: var(--muted); text-decoration: none; }
 .top nav a:hover { color: var(--text); }
