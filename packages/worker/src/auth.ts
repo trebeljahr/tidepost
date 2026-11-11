@@ -49,9 +49,11 @@ export async function authenticate(env: Env, req: Request): Promise<Principal> {
   const auth = req.headers.get("authorization");
   if (auth?.startsWith("Bearer ")) {
     const hash = await sha256(auth.slice(7).trim());
-    const row = await env.DB.prepare("SELECT id, scopes FROM api_tokens WHERE token_hash = ?").bind(hash).first<{ id: string; scopes: string }>();
+    // Look up and stamp the last use in one statement: one round trip to D1 instead of two.
+    const row = await env.DB.prepare("UPDATE api_tokens SET last_used_at = ? WHERE token_hash = ? RETURNING id, scopes")
+      .bind(nowSec(), hash)
+      .first<{ id: string; scopes: string }>();
     if (!row) throw new HttpError(401, "Unknown API token.");
-    await env.DB.prepare("UPDATE api_tokens SET last_used_at = ? WHERE id = ?").bind(nowSec(), row.id).run();
     return { kind: "token", scopes: new Set(row.scopes.split(" ")), id: row.id };
   }
   if (await hasSession(env, req)) {

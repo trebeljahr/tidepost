@@ -13,6 +13,9 @@
   // Created on first deploy (no ids needed). D1: posts, settings, passkeys. KV: photos until they are published.
   "d1_databases": [{ "binding": "DB", "database_name": "tidepost", "migrations_dir": "packages/worker/migrations" }],
   "kv_namespaces": [{ "binding": "PHOTOS" }],
+  // D1 lives in one region and each API call makes a few queries. Smart Placement runs the Worker
+  // (only /api/* and /media/*; assets stay at the edge) near the database when that is faster.
+  "placement": { "mode": "smart" },
   // One trigger every minute: publishing, daily token refresh and grid sync all run from it.
   "triggers": { "crons": ["* * * * *"] },
   "observability": { "enabled": true },

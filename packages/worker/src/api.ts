@@ -7,10 +7,10 @@ import { loadMoreGrid, syncGrid } from "./maintenance";
 import { authorizeUrl, loginConfigured, storeAccount } from "./instagram-login";
 import { photoResponse } from "./media";
 import { deletePhotos, resetForRetry } from "./publisher";
-import { getAccount, getSetting, setSetting } from "./settings";
-import { assertPostRoom, assertRoom, photoMeta, storageUse } from "./storage";
-import { openSuggestions, scheduleAutoSuggest } from "./suggest";
-import { HttpError, json, newId, nowSec, readJson } from "./util";
+import { accountFrom, accountQuery, getAccount, getSetting, setSetting, settingsFrom, settingsQuery } from "./settings";
+import { assertPostRoom, assertRoom, photoMeta, storageFrom, storageQueries } from "./storage";
+import { openFrom, openSuggestionsQuery, scheduleAutoSuggest } from "./suggest";
+import { HttpError, json, newId, nowSec, readJson, rowsOf } from "./util";
 
 interface PostDb {
   id: string;
@@ -61,19 +61,26 @@ async function loadPost(env: Env, id: string): Promise<PostDb> {
   return post;
 }
 
-async function itemsOf(env: Env, ids: string[]): Promise<Map<string, ItemDb[]>> {
+/** The posts /api/posts lists, newest first. Also a subquery, so their photos load in the same batch. */
+const RECENT_POSTS = "FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 500";
+
+/**
+ * The photos of the posts whose ids `postIds` selects (`"?"` with one id bound, or a subquery),
+ * in order. A subquery instead of a list of ids: D1 takes at most 100 bound values per query.
+ */
+function itemsQuery(env: Env, postIds: string, ...binds: string[]): D1PreparedStatement {
+  return env.DB.prepare(
+    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, crop_zoom, crop_cross, alt_suggestion, user_tags FROM items WHERE post_id IN (${postIds}) ORDER BY position`,
+  ).bind(...binds);
+}
+
+async function itemsOf(env: Env, postId: string): Promise<ItemDb[]> {
+  return (await itemsQuery(env, "?", postId).all<ItemDb>()).results;
+}
+
+function byPost(items: ItemDb[]): Map<string, ItemDb[]> {
   const map = new Map<string, ItemDb[]>();
-  if (!ids.length) return map;
-  const { results } = await env.DB.prepare(
-    `SELECT id, post_id, position, kv_key, width, height, bytes, alt_text, dhash, original_key, original_type, original_bytes, crop_offset, crop_zoom, crop_cross, alt_suggestion, user_tags FROM items WHERE post_id IN (${ids.map(() => "?").join(",")}) ORDER BY position`,
-  )
-    .bind(...ids)
-    .all<ItemDb>();
-  for (const r of results) {
-    const list = map.get(r.post_id) ?? [];
-    list.push(r);
-    map.set(r.post_id, list);
-  }
+  for (const r of items) map.set(r.post_id, [...(map.get(r.post_id) ?? []), r]);
   return map;
 }
 
@@ -127,9 +134,20 @@ function readPeopleSuggestion(json: string | null) {
   }
 }
 
+/** One post as the API shows it, with its photos and open suggestion requests, in one round trip. */
+async function postView(env: Env, id: string): Promise<ReturnType<typeof present>> {
+  const [post, items, open] = await env.DB.batch([
+    env.DB.prepare("SELECT * FROM posts WHERE id = ?").bind(id),
+    itemsQuery(env, "?", id),
+    openSuggestionsQuery(env, "?", id),
+  ]);
+  const p = rowsOf<PostDb>(post)[0];
+  if (!p) throw new HttpError(404, "No such post.");
+  return present(p, rowsOf<ItemDb>(items), openFrom(open).get(id));
+}
+
 async function postResponse(env: Env, id: string): Promise<Response> {
-  const p = await loadPost(env, id);
-  return json(present(p, (await itemsOf(env, [id])).get(id) ?? [], (await openSuggestions(env, [id])).get(id)));
+  return json(await postView(env, id));
 }
 
 /** Read width and height from a baseline or progressive JPEG's SOF marker. */
@@ -199,16 +217,25 @@ function assertVersion(p: PostDb, expected: unknown) {
 
 export async function handleApi(env: Env, req: Request, path: string): Promise<Response> {
   const principal = await authenticate(env, req);
+  // Remember the public origin; the cron needs it to build image URLs for Meta. This runs beside
+  // the call's own queries instead of before them, and still finishes before the answer goes out.
+  const [res, remembered] = await Promise.allSettled([
+    apiRoute(env, req, path, principal),
+    principal.kind === "session" ? rememberOrigin(env, new URL(req.url).origin) : null,
+  ]);
+  if (remembered.status === "rejected") throw remembered.reason;
+  if (res.status === "rejected") throw res.reason;
+  return res.value;
+}
+
+async function rememberOrigin(env: Env, origin: string): Promise<void> {
+  if (origin.startsWith("http://localhost") || origin.startsWith("http://127.")) return;
+  if ((await getSetting(env, "public_origin")) !== origin) await setSetting(env, "public_origin", origin);
+}
+
+async function apiRoute(env: Env, req: Request, path: string, principal: Principal): Promise<Response> {
   const now = nowSec();
   const m = req.method;
-
-  // Remember the public origin; the cron needs it to build image URLs for Meta.
-  if (principal.kind === "session") {
-    const origin = new URL(req.url).origin;
-    if ((await getSetting(env, "public_origin")) !== origin && !origin.startsWith("http://localhost") && !origin.startsWith("http://127.")) {
-      await setSetting(env, "public_origin", origin);
-    }
-  }
 
   if (path === "/api/state" && m === "GET") return state(env, principal, now, new URL(req.url).origin);
   if (path === "/api/due" && m === "GET") {
@@ -218,10 +245,14 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
 
   if (path === "/api/posts" && m === "GET") {
     requireScope(principal, "read");
-    const { results } = await env.DB.prepare("SELECT * FROM posts ORDER BY COALESCE(scheduled_at, created_at) DESC LIMIT 500").all<PostDb>();
-    const ids = results.map((r) => r.id);
-    const [items, open] = await Promise.all([itemsOf(env, ids), openSuggestions(env, ids)]);
-    return json({ posts: results.map((p) => present(p, items.get(p.id) ?? [], open.get(p.id))) });
+    const [posts, itemRows, openRows] = await env.DB.batch([
+      env.DB.prepare(`SELECT * ${RECENT_POSTS}`),
+      itemsQuery(env, `SELECT id ${RECENT_POSTS}`),
+      openSuggestionsQuery(env, `SELECT id ${RECENT_POSTS}`),
+    ]);
+    const items = byPost(rowsOf<ItemDb>(itemRows));
+    const open = openFrom(openRows);
+    return json({ posts: rowsOf<PostDb>(posts).map((p) => present(p, items.get(p.id) ?? [], open.get(p.id))) });
   }
 
   if (path === "/api/posts" && m === "POST") {
@@ -245,26 +276,30 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
 
   if (path === "/api/hashes" && m === "GET") {
     requireScope(principal, "read");
-    const { results: own } = await env.DB.prepare(
-      "SELECT items.post_id AS postId, items.id AS itemId, items.dhash AS dhash, posts.status AS status FROM items JOIN posts ON posts.id = items.post_id WHERE items.dhash IS NOT NULL",
-    ).all();
-    const { results: grid } = await env.DB.prepare(
-      "SELECT grid_hashes.id AS id, grid_hashes.dhash AS dhash, grid.permalink AS permalink FROM grid_hashes LEFT JOIN grid ON grid.id = grid_hashes.id",
-    ).all();
-    return json({ own, grid });
+    const [own, grid] = await env.DB.batch([
+      env.DB.prepare(
+        "SELECT items.post_id AS postId, items.id AS itemId, items.dhash AS dhash, posts.status AS status FROM items JOIN posts ON posts.id = items.post_id WHERE items.dhash IS NOT NULL",
+      ),
+      env.DB.prepare("SELECT grid_hashes.id AS id, grid_hashes.dhash AS dhash, grid.permalink AS permalink FROM grid_hashes LEFT JOIN grid ON grid.id = grid_hashes.id"),
+    ]);
+    return json({ own: rowsOf(own), grid: rowsOf(grid) });
   }
 
   if (path === "/api/grid" && m === "GET") {
     requireScope(principal, "read");
-    const { results } = await env.DB.prepare(
-      "SELECT grid.id AS id, position, media_type AS mediaType, grid.permalink AS permalink, timestamp, grid.caption AS caption, children, dhash, (SELECT posts.id FROM posts WHERE posts.ig_media_id = grid.id LIMIT 1) AS postId FROM grid ORDER BY position",
-    ).all<{ children: string | null; caption: string | null } & Record<string, unknown>>();
+    const [grid, settings] = await env.DB.batch([
+      env.DB.prepare(
+        "SELECT grid.id AS id, position, media_type AS mediaType, grid.permalink AS permalink, timestamp, grid.caption AS caption, children, dhash, (SELECT posts.id FROM posts WHERE posts.ig_media_id = grid.id LIMIT 1) AS postId FROM grid ORDER BY position",
+      ),
+      settingsQuery(env, ["ig_username", "ig_avatar", "grid_synced_at", "grid_after"]),
+    ]);
+    const s = settingsFrom(settings);
     return json({
-      username: (await getSetting(env, "ig_username")) ?? "",
-      avatar: !!(await getSetting(env, "ig_avatar")),
-      syncedAt: Number((await getSetting(env, "grid_synced_at")) ?? 0),
-      more: !!(await getSetting(env, "grid_after")),
-      items: results.map((r) => ({ ...r, children: gridChildren(r.children) })),
+      username: s.ig_username ?? "",
+      avatar: !!s.ig_avatar,
+      syncedAt: Number(s.grid_synced_at ?? 0),
+      more: !!s.grid_after,
+      items: rowsOf<{ children: string | null } & Record<string, unknown>>(grid).map((r) => ({ ...r, children: gridChildren(r.children) })),
     });
   }
   if (path === "/api/grid/sync" && m === "POST") {
@@ -378,7 +413,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
       if (!hasScope(principal, "drafts") && !hasScope(principal, "suggest")) throw new HttpError(403, 'API token lacks the "drafts" or "suggest" scope.');
       const { people: raw } = await readJson<{ people?: unknown }>(req);
       await loadPost(env, id);
-      const ids = ((await itemsOf(env, [id])).get(id) ?? []).map((i) => i.id);
+      const ids = (await itemsOf(env, id)).map((i) => i.id);
       const list = cleanPeopleSuggestion(raw, ids);
       await env.DB.prepare("UPDATE posts SET people_suggestion = ?, updated_at = ? WHERE id = ?").bind(list.length ? JSON.stringify(list) : null, now, id).run();
       return postResponse(env, id);
@@ -396,7 +431,7 @@ export async function handleApi(env: Env, req: Request, path: string): Promise<R
     if (action === "retry" && m === "POST") {
       const p = await loadPost(env, id);
       if (p.status !== "failed") throw new HttpError(409, "Only failed posts can be retried.");
-      const items = (await itemsOf(env, [id])).get(id) ?? [];
+      const items = await itemsOf(env, id);
       if (items.some((i) => !i.kv_key)) throw new HttpError(409, "The photos of this post are gone; create it again.");
       await resetForRetry(env, id, now);
       await env.DB.prepare("UPDATE posts SET approved_version = version WHERE id = ?").bind(id).run();
@@ -540,8 +575,7 @@ async function addItem(env: Env, req: Request, postId: string, principal: Princi
   await bump(env, postId, now);
   await scheduleAutoSuggest(env, postId, now);
   // The new photo's id: uploads run side by side, so the last item of the post may be another one.
-  const p2 = await loadPost(env, postId);
-  return json({ ...present(p2, (await itemsOf(env, [postId])).get(postId) ?? [], (await openSuggestions(env, [postId])).get(postId)), addedItemId: id });
+  return json({ ...(await postView(env, postId)), addedItemId: id });
 }
 
 interface ItemRow {
@@ -612,7 +646,7 @@ async function approve(env: Env, req: Request, id: string, now: number, immediat
   assertEditable(p);
   const { version } = await readJson<{ version?: number }>(req);
   if (version !== p.version) throw new HttpError(409, "This post changed since you looked at it. Review it again before approving.");
-  const items = (await itemsOf(env, [id])).get(id) ?? [];
+  const items = await itemsOf(env, id);
   const problems = postProblems(p.caption, items);
   if (items.some((i) => !i.kv_key)) problems.push("A photo of this post is missing.");
   if (!(await getAccount(env))) problems.push("Connect your Instagram account in Settings first.");
@@ -629,7 +663,9 @@ async function approve(env: Env, req: Request, id: string, now: number, immediat
 }
 
 async function state(env: Env, principal: Principal, now: number, origin: string): Promise<Response> {
-  const account = await getAccount(env);
+  const [ig, other, bytes, open] = await env.DB.batch([accountQuery(env), settingsQuery(env, ["cron_seen_at"]), ...storageQueries(env)]);
+  const igSettings = settingsFrom(ig);
+  const account = accountFrom(igSettings);
   return json({
     kind: principal.kind,
     instagramLogin: { configured: loginConfigured(env), redirectUri: `${origin}/api/instagram/callback` },
@@ -638,11 +674,11 @@ async function state(env: Env, principal: Principal, now: number, origin: string
           username: account.username,
           daysLeft: Math.max(0, Math.floor((account.expiresAt - now) / 86400)),
           refreshedAt: account.refreshedAt,
-          refreshError: await getSetting(env, "ig_refresh_error"),
+          refreshError: igSettings.ig_refresh_error ?? null,
         }
       : null,
-    cronSeenAt: Number((await getSetting(env, "cron_seen_at")) ?? 0),
-    storage: await storageUse(env),
+    cronSeenAt: Number(settingsFrom(other).cron_seen_at ?? 0),
+    storage: storageFrom(env, bytes, open),
     now,
   });
 }
@@ -654,26 +690,30 @@ async function state(env: Env, principal: Principal, now: number, origin: string
  */
 async function people(env: Env, now: number): Promise<Response> {
   const seen: PersonSeen[] = [];
-  const { results: tagged } = await env.DB.prepare(
-    "SELECT items.user_tags AS tags, COALESCE(posts.published_at, posts.scheduled_at, posts.updated_at) AS at FROM items JOIN posts ON posts.id = items.post_id WHERE items.user_tags IS NOT NULL",
-  ).all<{ tags: string; at: number }>();
-  for (const r of tagged) for (const t of readTags(r.tags)) seen.push({ username: t.username, at: r.at, kind: "tag" });
-  // Published posts are on Instagram too; grid_mentions has their captions' mentions already.
-  const { results: captions } = await env.DB.prepare(
-    "SELECT caption, ig_media_id AS media, COALESCE(published_at, scheduled_at, updated_at) AS at FROM posts WHERE caption LIKE '%@%'",
-  ).all<{ caption: string; media: string | null; at: number }>();
-  const { results: mirrored } = await env.DB.prepare("SELECT media_id AS media, username, at FROM grid_mentions").all<{ media: string; username: string; at: number }>();
+  const [taggedRows, captionRows, mirroredRows, settings] = await env.DB.batch([
+    env.DB.prepare(
+      "SELECT items.user_tags AS tags, COALESCE(posts.published_at, posts.scheduled_at, posts.updated_at) AS at FROM items JOIN posts ON posts.id = items.post_id WHERE items.user_tags IS NOT NULL",
+    ),
+    // Published posts are on Instagram too; grid_mentions has their captions' mentions already.
+    env.DB.prepare("SELECT caption, ig_media_id AS media, COALESCE(published_at, scheduled_at, updated_at) AS at FROM posts WHERE caption LIKE '%@%'"),
+    env.DB.prepare("SELECT media_id AS media, username, at FROM grid_mentions"),
+    settingsQuery(env, ["ig_username"]),
+  ]);
+  for (const r of rowsOf<{ tags: string; at: number }>(taggedRows)) for (const t of readTags(r.tags)) seen.push({ username: t.username, at: r.at, kind: "tag" });
+  const mirrored = rowsOf<{ media: string; username: string; at: number }>(mirroredRows);
   const inGrid = new Set(mirrored.map((r) => r.media));
-  for (const r of captions) if (!r.media || !inGrid.has(r.media)) for (const u of mentionsIn(r.caption)) seen.push({ username: u, at: r.at, kind: "mention" });
+  for (const r of rowsOf<{ caption: string; media: string | null; at: number }>(captionRows)) {
+    if (!r.media || !inGrid.has(r.media)) for (const u of mentionsIn(r.caption)) seen.push({ username: u, at: r.at, kind: "mention" });
+  }
   for (const r of mirrored) seen.push({ username: r.username, at: r.at, kind: "mention" });
-  const own = await getSetting(env, "ig_username");
+  const own = settingsFrom(settings).ig_username;
   return json({ people: rankPeople(seen, now, own ? [own] : []).slice(0, 300) });
 }
 
 async function due(env: Env, now: number): Promise<Response> {
-  const rows = await env.DB.prepare("SELECT status, COUNT(*) AS n FROM posts GROUP BY status").all<{ status: string; n: number }>();
-  const by = Object.fromEntries(rows.results.map((r) => [r.status, r.n]));
-  const account = await getAccount(env);
+  const [counts, ig, bytes, open] = await env.DB.batch([env.DB.prepare("SELECT status, COUNT(*) AS n FROM posts GROUP BY status"), accountQuery(env), ...storageQueries(env)]);
+  const by = Object.fromEntries(rowsOf<{ status: string; n: number }>(counts).map((r) => [r.status, r.n]));
+  const account = accountFrom(settingsFrom(ig));
   const daysLeft = account ? Math.floor((account.expiresAt - now) / 86400) : null;
   return json({
     drafts: by.draft ?? 0,
@@ -682,7 +722,7 @@ async function due(env: Env, now: number): Promise<Response> {
     needsApproval: by.needs_approval ?? 0,
     instagramConnected: !!account,
     tokenDaysLeft: daysLeft,
-    storage: await storageUse(env),
+    storage: storageFrom(env, bytes, open),
   });
 }
 

@@ -12,7 +12,7 @@ import { type Principal, SCOPES, type Scope, authenticate, requireScope, require
 import type { Env } from "./env";
 import { signedMediaUrl } from "./media";
 import { getSetting, setSetting } from "./settings";
-import { HttpError, json, newId, nowSec, randomToken, readJson, sha256 } from "./util";
+import { HttpError, json, newId, nowSec, randomToken, readJson, rowsOf, sha256 } from "./util";
 
 export const PAIR_TTL_S = 600;
 export const MAX_PENDING_PAIRINGS = 10;
@@ -134,15 +134,19 @@ export async function scheduleAutoSuggest(env: Env, postId: string, now: number)
 }
 
 /** Open requests per post, for the editor's "suggesting…" line. */
-export async function openSuggestions(env: Env, ids: string[]): Promise<Map<string, { mode: SuggestMode; status: "queued" | "working" }[]>> {
+/**
+ * Suggestion requests no helper has answered yet (queued or working), for the posts whose ids
+ * `postIds` selects: `"?"` with one id bound, or a subquery. A statement for a `DB.batch`; read with `openFrom`.
+ */
+export function openSuggestionsQuery(env: Env, postIds: string, ...binds: string[]): D1PreparedStatement {
+  return env.DB.prepare(`SELECT post_id, mode, status FROM suggest_requests WHERE status IN ('queued','working') AND post_id IN (${postIds}) ORDER BY created_at`).bind(...binds);
+}
+
+export function openFrom(result: D1Result | undefined): Map<string, { mode: SuggestMode; status: "queued" | "working" }[]> {
   const map = new Map<string, { mode: SuggestMode; status: "queued" | "working" }[]>();
-  if (!ids.length) return map;
-  const { results } = await env.DB.prepare(
-    `SELECT post_id, mode, status FROM suggest_requests WHERE status IN ('queued','working') AND post_id IN (${ids.map(() => "?").join(",")}) ORDER BY created_at`,
-  )
-    .bind(...ids)
-    .all<{ post_id: string; mode: SuggestMode; status: "queued" | "working" }>();
-  for (const r of results) map.set(r.post_id, [...(map.get(r.post_id) ?? []), { mode: r.mode, status: r.status }]);
+  for (const r of rowsOf<{ post_id: string; mode: SuggestMode; status: "queued" | "working" }>(result)) {
+    map.set(r.post_id, [...(map.get(r.post_id) ?? []), { mode: r.mode, status: r.status }]);
+  }
   return map;
 }
 

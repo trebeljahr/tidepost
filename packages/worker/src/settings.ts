@@ -1,5 +1,5 @@
 import type { Env } from "./env";
-import { randomToken } from "./util";
+import { randomToken, rowsOf } from "./util";
 
 export async function getSetting(env: Env, key: string): Promise<string | null> {
   const row = await env.DB.prepare("SELECT value FROM settings WHERE key = ?").bind(key).first<{ value: string }>();
@@ -33,12 +33,26 @@ export interface Account {
   expiresAt: number;
 }
 
-export async function getAccount(env: Env): Promise<Account | null> {
-  const { results } = await env.DB.prepare("SELECT key, value FROM settings WHERE key LIKE 'ig_%'").all<{
-    key: string;
-    value: string;
-  }>();
-  const m = Object.fromEntries(results.map((r) => [r.key, r.value]));
+// Statement builders for `DB.batch`: D1 sits in one region, so every query is a round trip
+// from wherever the Worker runs. Endpoints gather what they need in one batch.
+
+/** The settings of the connected account (keys starting with `ig_`). Read with `settingsFrom`. */
+export function accountQuery(env: Env): D1PreparedStatement {
+  return env.DB.prepare("SELECT key, value FROM settings WHERE key LIKE 'ig_%'");
+}
+
+/** Some settings by key. Read with `settingsFrom`. */
+export function settingsQuery(env: Env, keys: string[]): D1PreparedStatement {
+  return env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${keys.map(() => "?").join(",")})`).bind(...keys);
+}
+
+/** Setting rows as key → value; a missing key reads as undefined. */
+export function settingsFrom(result: D1Result | undefined): Record<string, string> {
+  return Object.fromEntries(rowsOf<{ key: string; value: string }>(result).map((r) => [r.key, r.value]));
+}
+
+/** The account from `accountQuery`'s settings, or null when none is connected. */
+export function accountFrom(m: Record<string, string>): Account | null {
   if (!m.ig_token || !m.ig_user_id) return null;
   return {
     token: m.ig_token,
@@ -47,4 +61,8 @@ export async function getAccount(env: Env): Promise<Account | null> {
     refreshedAt: Number(m.ig_refreshed_at ?? 0),
     expiresAt: Number(m.ig_expires_at ?? 0),
   };
+}
+
+export async function getAccount(env: Env): Promise<Account | null> {
+  return accountFrom(settingsFrom(await accountQuery(env).all()));
 }

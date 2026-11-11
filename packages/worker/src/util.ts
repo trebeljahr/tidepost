@@ -11,6 +11,11 @@ export class HttpError extends Error {
 
 export const nowSec = () => Math.floor(Date.now() / 1000);
 
+/** The rows of one result of `DB.batch` (empty when missing). */
+export function rowsOf<T>(result: D1Result | undefined): T[] {
+  return (result?.results ?? []) as T[];
+}
+
 export function json(data: unknown, status = 200, headers: HeadersInit = {}): Response {
   return new Response(JSON.stringify(data), {
     status,

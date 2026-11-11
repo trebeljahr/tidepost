@@ -3,7 +3,7 @@
 // One deploy serves one person, but a leaked API token or a bug should not fill the account.
 import type { Env } from "./env";
 import { getSetting, setSetting } from "./settings";
-import { HttpError } from "./util";
+import { HttpError, rowsOf } from "./util";
 
 const MB = 1024 * 1024;
 export const DEFAULT_LIMIT_MB = 500;
@@ -33,18 +33,27 @@ export interface StorageUse {
   nearlyFull: boolean;
 }
 
-export async function storageUse(env: Env): Promise<StorageUse> {
-  const [bytes, posts] = await env.DB.batch<{ n: number | null }>([
+/** The two counts behind `StorageUse`, as statements for a `DB.batch`. Read with `storageFrom`. */
+export function storageQueries(env: Env): [D1PreparedStatement, D1PreparedStatement] {
+  return [
     env.DB.prepare(
       "SELECT COALESCE(SUM(CASE WHEN kv_key IS NOT NULL THEN bytes ELSE 0 END), 0) + COALESCE(SUM(CASE WHEN original_key IS NOT NULL THEN original_bytes ELSE 0 END), 0) AS n FROM items",
     ),
     env.DB.prepare("SELECT COUNT(*) AS n FROM posts WHERE status IN ('draft', 'approved', 'failed', 'needs_approval', 'publishing')"),
-  ]);
-  const usedBytes = bytes?.results[0]?.n ?? 0;
-  const openPosts = posts?.results[0]?.n ?? 0;
+  ];
+}
+
+export function storageFrom(env: Env, bytes: D1Result | undefined, posts: D1Result | undefined): StorageUse {
+  const usedBytes = rowsOf<{ n: number | null }>(bytes)[0]?.n ?? 0;
+  const openPosts = rowsOf<{ n: number | null }>(posts)[0]?.n ?? 0;
   const limit = limitBytes(env);
   const maxPosts = maxOpenPosts(env);
   return { usedBytes, limitBytes: limit, openPosts, maxOpenPosts: maxPosts, nearlyFull: usedBytes >= limit * WARN_AT || openPosts >= maxPosts * WARN_AT };
+}
+
+export async function storageUse(env: Env): Promise<StorageUse> {
+  const [bytes, posts] = await env.DB.batch(storageQueries(env));
+  return storageFrom(env, bytes, posts);
 }
 
 const mb = (n: number): string => `${n < 10 * MB ? (n / MB).toFixed(1) : Math.round(n / MB)} MB`;
