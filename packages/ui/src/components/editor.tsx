@@ -14,7 +14,7 @@ import { AltSuggestion, SuggestBar, SuggestingLine, SuggestionView } from "./sug
 import { PeopleSuggestionBar, TagPhoto, TagSummary, suggestedFor, usePeople } from "./people";
 import { toast } from "sonner";
 import { showError, showWarning } from "../lib/toast";
-import { Card, Chip, Notice, btn, btnDanger, btnPrimary, iconBtn, input } from "./ui";
+import { Card, Chip, Icon, Notice, btn, btnDanger, btnPrimary, iconBtn, input, toolBtn, toolBtnOn } from "./ui";
 
 interface Hashes {
   own: { postId: string; itemId: string; dhash: string; status: string }[];
@@ -711,6 +711,50 @@ export function Editor({
     const text = altSuggest[it.id] ?? it.altSuggestion ?? undefined;
     return text && text !== it.altText ? text : undefined;
   };
+  /** People and Crop: under the alt text with a mouse, in the bottom row on phones. */
+  const toolButtons = (it: Item, i: number): ReactNode => (
+    <>
+      {it.hasPhoto && (
+        <button
+          className={cn(toolBtn, tagging === it.id && toolBtnOn)}
+          disabled={!!busy}
+          aria-pressed={tagging === it.id}
+          aria-label={`Tag people on photo ${i + 1}`}
+          onClick={() => setTagging(tagging === it.id ? null : it.id)}
+        >
+          <Icon name="people" className="h-3.5 w-3.5" />
+          People
+          {it.userTags?.length ? <span className="rounded-full bg-zinc-800 px-1.5 text-[10px] leading-4 text-zinc-200 tabular-nums">{it.userTags.length}</span> : null}
+        </button>
+      )}
+      {it.original && it.hasPhoto && sync.online && (
+        <button className={cn(toolBtn, cropping === it.id && toolBtnOn)} disabled={!!busy} aria-pressed={cropping === it.id} aria-label={`Crop photo ${i + 1}`} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
+          <Icon name="crop" className="h-3.5 w-3.5" />
+          Crop
+        </button>
+      )}
+    </>
+  );
+  /** Move earlier, move later, remove: beside the alt text with a mouse, under it on phones. */
+  const orderButtons = (it: Item, i: number): ReactNode => (
+    <>
+      <button className={iconBtn} disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label={`Move photo ${i + 1} earlier`} title="Move earlier">
+        <Icon name="up" />
+      </button>
+      <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label={`Move photo ${i + 1} later`} title="Move later">
+        <Icon name="down" />
+      </button>
+      <button
+        className={cn(iconBtn, "ml-1 hover:border-rose-700 hover:text-rose-300")}
+        disabled={!!busy || (!isLocalId(it.id) && !canAct)}
+        title={!isLocalId(it.id) && !canAct ? "Removing an uploaded photo needs a connection, with nothing of this post still waiting." : "Remove photo"}
+        onClick={() => run("Removing…", async () => (isLocalId(it.id) ? (await dropQueuedPhoto(it.id), loadPost(post.id)) : api<Post>(`/api/items/${it.id}`, { method: "DELETE" })))}
+        aria-label={`Remove photo ${i + 1}`}
+      >
+        <Icon name="close" />
+      </button>
+    </>
+  );
   const dropAlt = (itemId: string) =>
     setAltSuggest((a) => {
       const { [itemId]: _gone, ...rest } = a;
@@ -798,18 +842,26 @@ export function Editor({
             <div className="mb-3 space-y-2">
               {post.items.map((it, i) => (
                 <Fragment key={it.id}>
-                  <div className="flex flex-wrap items-start gap-3 border-b border-zinc-900 pb-2 last:border-0 sm:flex-nowrap sm:border-0 sm:pb-0">
-                    <img src={photoUrl(it)} alt={it.altText} className="h-16 w-16 flex-none rounded object-cover" />
+                  <div className="-mx-1 rounded-lg p-1 hover:bg-zinc-900/40">
+                  <div className="flex items-start gap-3">
+                    <div className={cn("relative flex-none overflow-hidden rounded-md bg-zinc-900", post.aspect === "1.91:1" ? "w-24" : "w-16")} style={{ aspectRatio: post.aspect === "4:5" ? "4 / 5" : post.aspect === "1:1" ? "1 / 1" : "1.91 / 1" }}>
+                      <img src={photoUrl(it)} alt={it.altText} className="h-full w-full object-cover" />
+                      <span className="absolute top-1 left-1 rounded bg-black/70 px-1 text-[10px] leading-4 font-medium text-zinc-200 tabular-nums">{i + 1}</span>
+                    </div>
                     <div className="min-w-0 flex-1">
-                      <input
-                        key={`${it.id}:${it.altText}`}
-                        className={cn(input, "py-1.5")}
-                        placeholder="Alt text"
-                        maxLength={MAX_ALT}
-                        defaultValue={it.altText}
-                        disabled={!editable}
-                        onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
-                      />
+                      <div className="flex items-start gap-2">
+                        <input
+                          key={`${it.id}:${it.altText}`}
+                          className={cn(input, "min-w-0 flex-1 py-1.5")}
+                          placeholder="Alt text: describe the photo"
+                          aria-label={`Alt text for photo ${i + 1}`}
+                          maxLength={MAX_ALT}
+                          defaultValue={it.altText}
+                          disabled={!editable}
+                          onBlur={(e) => e.target.value !== it.altText && patch({ alt: { [it.id]: e.target.value } })}
+                        />
+                        {editable && <div className="hidden flex-none gap-1 sm:flex">{orderButtons(it, i)}</div>}
+                      </div>
                       {editable && altFor(it) !== undefined && (
                         <AltSuggestion
                           text={altFor(it) ?? ""}
@@ -825,44 +877,20 @@ export function Editor({
                         />
                       )}
                       <TagSummary tags={it.userTags ?? []} />
-                      <p className="mt-1 text-xs text-zinc-500">
-                        {i + 1}. {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
-                      </p>
-                    </div>
-                    {editable && (
-                      <div className="flex w-full flex-none justify-end gap-2 text-sm sm:w-auto sm:gap-1">
-                        {it.hasPhoto && (
-                          <button
-                            className={cn(iconBtn, "w-auto px-2 text-xs", tagging === it.id ? "text-emerald-300" : "text-zinc-400")}
-                            disabled={!!busy}
-                            aria-label={`Tag people on photo ${i + 1}`}
-                            onClick={() => setTagging(tagging === it.id ? null : it.id)}
-                          >
-                            people{it.userTags?.length ? ` ${it.userTags.length}` : ""}
-                          </button>
-                        )}
-                        {it.original && it.hasPhoto && sync.online && (
-                          <button className={cn(iconBtn, "w-auto px-2 text-xs", cropping === it.id ? "text-emerald-300" : "text-zinc-400")} disabled={!!busy} onClick={() => setCropping(cropping === it.id ? null : it.id)}>
-                            crop
-                          </button>
-                        )}
-                        <button className={iconBtn} disabled={i === 0 || !!busy} onClick={() => move(i, i - 1)} aria-label="Move earlier">
-                          ↑
-                        </button>
-                        <button className={iconBtn} disabled={i === post.items.length - 1 || !!busy} onClick={() => move(i, i + 1)} aria-label="Move later">
-                          ↓
-                        </button>
-                        <button
-                          className={cn(iconBtn, "ml-2 hover:border-rose-700 hover:text-rose-300")}
-                          disabled={!!busy || (!isLocalId(it.id) && !canAct)}
-                          title={!isLocalId(it.id) && !canAct ? "Removing an uploaded photo needs a connection, with nothing of this post still waiting." : undefined}
-                          onClick={() => run("Removing…", async () => (isLocalId(it.id) ? (await dropQueuedPhoto(it.id), loadPost(post.id)) : api<Post>(`/api/items/${it.id}`, { method: "DELETE" })))}
-                          aria-label="Remove photo"
-                        >
-                          ✕
-                        </button>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        {editable && <div className="hidden gap-1.5 sm:flex">{toolButtons(it, i)}</div>}
+                        <span className="text-xs text-zinc-500 tabular-nums sm:px-1">
+                          {it.width}×{it.height} · {(it.bytes / 1024).toFixed(0)} KB
+                        </span>
                       </div>
-                    )}
+                    </div>
+                  </div>
+                  {editable && (
+                    <div className="mt-2 flex items-center gap-1.5 sm:hidden">
+                      {toolButtons(it, i)}
+                      <div className="ml-auto flex gap-1">{orderButtons(it, i)}</div>
+                    </div>
+                  )}
                   </div>
                   {editable && cropItem?.id === it.id && <Recropper key={cropItem.id} item={cropItem} aspect={post.aspect} onSaved={accept} onClose={() => setCropping(null)} />}
                 </Fragment>

@@ -56,7 +56,7 @@ export function PeopleSuggestionBar({ entries, onDismiss }: { entries: PeopleSug
     <div className="mb-3 flex items-start gap-2 rounded border border-sky-900 bg-sky-950/30 px-2 py-1.5 text-xs text-zinc-200">
       <span className="flex-1">
         <span className="text-sky-300">Suggested people: </span>
-        {entries.map((e) => `@${e.username}`).join(", ")}. Tap “people” on a photo to place them.
+        {entries.map((e) => `@${e.username}`).join(", ")}. Tap People on a photo to place them.
       </span>
       <button className="text-zinc-500 hover:text-zinc-200" onClick={onDismiss} aria-label="Dismiss suggested people">
         ✕

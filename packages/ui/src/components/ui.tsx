@@ -38,3 +38,31 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "warn" | "
 export function Card({ children, className }: { children: ReactNode; className?: string }): ReactNode {
   return <section className={cn("rounded-xl border border-zinc-800 bg-zinc-950 p-4", className)}>{children}</section>;
 }
+
+/** Small labelled tool button (People, Crop): 44 px tall on phones, 28 px with a mouse. */
+export const toolBtn =
+  "inline-flex h-11 items-center gap-1.5 rounded-md border border-zinc-800 px-2.5 text-xs text-zinc-300 hover:border-zinc-600 hover:text-zinc-100 disabled:cursor-not-allowed disabled:opacity-30 sm:h-7 sm:px-2";
+export const toolBtnOn = "border-emerald-700 bg-emerald-950/40 text-emerald-300 hover:border-emerald-500 hover:text-emerald-200";
+
+type IconName = "people" | "crop" | "up" | "down" | "close";
+const ICONS: Record<IconName, ReactNode> = {
+  people: (
+    <>
+      <circle cx="8" cy="5.5" r="2.5" />
+      <path d="M3 13.5c.6-2.6 2.6-4 5-4s4.4 1.4 5 4" />
+    </>
+  ),
+  crop: <path d="M4.5 1.5v10h10M1.5 4.5h10v10" />,
+  up: <path d="M8 13V3M4 7l4-4 4 4" />,
+  down: <path d="M8 3v10M4 9l4 4 4-4" />,
+  close: <path d="M4 4l8 8M12 4l-8 8" />,
+};
+
+/** A 16 px line icon in the current text colour. Decorative: label the button around it. */
+export function Icon({ name, className }: { name: IconName; className?: string }): ReactNode {
+  return (
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" className={cn("flex-none", className)} aria-hidden="true" focusable="false">
+      {ICONS[name]}
+    </svg>
+  );
+}
