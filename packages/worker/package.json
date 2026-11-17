@@ -18,7 +18,7 @@
     "typescript": "^6.0.3",
     "vitest": "~5.1.0",
     "wrangler": "^4.158.0",
-    "@biomejs/biome": "^1.9.4"
+    "@biomejs/biome": "^2.6.6"
   },
   "license": "AGPL-3.0-or-later"
 }
