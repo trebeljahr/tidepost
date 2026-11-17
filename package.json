@@ -24,7 +24,7 @@
     "icons": "pnpm --filter @starter/shared run build && node scripts/write-icons.mjs"
   },
   "devDependencies": {
-    "@types/node": "^25.8.0",
+    "@types/node": "^26.6.6",
     "sharp": "^0.35.5",
     "typescript": "^6.0.3",
     "wrangler": "^4.158.0"
