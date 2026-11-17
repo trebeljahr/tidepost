@@ -102,7 +102,7 @@ export async function scheduleAutoSuggest(env: Env, postId: string, now: number)
   const post = await env.DB.prepare("SELECT status, caption, suggestion, last_suggestion FROM posts WHERE id = ?")
     .bind(postId)
     .first<{ status: string; caption: string; suggestion: string | null; last_suggestion: string | null }>();
-  if (!post || post.status !== "draft") return;
+  if (post?.status !== "draft") return;
   const { results: open } = await env.DB.prepare("SELECT id, mode, status, auto FROM suggest_requests WHERE post_id = ? AND status IN ('queued','working')")
     .bind(postId)
     .all<{ id: string; mode: string; status: string; auto: number }>();
