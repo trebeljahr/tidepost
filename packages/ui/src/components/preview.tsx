@@ -1,7 +1,7 @@
 "use client";
 
 import { type ReactNode, useEffect, useState } from "react";
-import { type Grid, type GridItem, type Post, avatarUrl, gridUrl, photoUrl } from "../lib/api";
+import { type Grid, type GridItem, type Post, avatarUrl, gridUrl, photoUrl, tileUrl } from "../lib/api";
 import { fmt } from "../lib/time";
 import { cn } from "../lib/cn";
 import { Carousel } from "./carousel";
@@ -102,7 +102,7 @@ export function ProfileGrid({
       {tiles.map((t) => {
         const body = (
           <>
-            <img src={t.src} alt="" loading="lazy" className={cn("absolute inset-0 h-full w-full object-cover", t.post?.status === "draft" && "opacity-60")} />
+            <img src={tileUrl(t.src)} alt="" loading="lazy" className={cn("absolute inset-0 h-full w-full object-cover", t.post?.status === "draft" && "opacity-60")} />
             {t.multi && <span className="absolute right-1 top-1 text-xs text-white drop-shadow">▣</span>}
             {t.planned && t.post && (
               <>

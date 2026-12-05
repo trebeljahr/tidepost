@@ -229,3 +229,7 @@ export const originalUrl = (itemId: string): string => url(`/api/items/${itemId}
 /** A real post's cover, or with `n` one photo of its carousel. */
 export const gridUrl = (id: string, n?: number): string => url(n === undefined ? `/api/grid/${id}/image` : `/api/grid/${id}/image?n=${n}`);
 export const avatarUrl = (): string => url("/api/grid/avatar");
+/** Width the profile grid's tiles ask for: about a third of a phone-wide grid at 2x. */
+export const TILE_WIDTH = 600;
+/** A photo URL for a grid tile. A host that shrinks photos (HQ's proxy) answers `w` with a small copy; the Worker ignores it and sends the photo as it is. */
+export const tileUrl = (src: string): string => (!src || src.startsWith("blob:") || src.startsWith("data:") ? src : `${src}${src.includes("?") ? "&" : "?"}w=${TILE_WIDTH}`);
